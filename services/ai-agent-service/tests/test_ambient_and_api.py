@@ -77,20 +77,23 @@ async def test_distillation_debounce_and_proactive_cooldown(sqlite_engine, fake_
         session.add(prof)
         session.commit()
 
-        # First distillation: should call embed_text once per distilled fact + emit 1 nudge
+        # First distillation: should call embed_text_with_usage once per distilled fact + emit 1 nudge
+        embed_usage: dict[str, int] = {"embed_tokens": 0}
         facts1, sugg1 = await ambient_mod.evaluate_distillation_and_proactive_rules(
             session,
             fake_redis,
             prof=prof,
             latest_event_id="ev-10",
             llm_client=llm,  # type: ignore[arg-type]
+            usage_out=embed_usage,
         )
         session.commit()
         assert len(facts1) == 2
         assert sugg1 is not None and sugg1["rule_key"] == "persona_drift_detected"
         assert len(llm.embed_calls) == 2
+        assert embed_usage["embed_tokens"] == 32
 
-        # Second distillation immediately after with unchanged text / < 6h -> ZERO new embed_text calls & cooldown blocks nudge
+        # Second distillation immediately after with unchanged text / < 6h -> ZERO new embed calls & cooldown blocks nudge
         facts2, sugg2 = await ambient_mod.evaluate_distillation_and_proactive_rules(
             session,
             fake_redis,
@@ -105,8 +108,71 @@ async def test_distillation_debounce_and_proactive_cooldown(sqlite_engine, fake_
 
 
 @pytest.mark.asyncio
-async def test_get_top_memory_facts_python_cosine_fallback(sqlite_engine):
+async def test_ambient_expanded_events_and_proactive_friction_rules(sqlite_engine, fake_redis):
     with Session(sqlite_engine) as session:
+        for i in range(3):
+            prof = ambient_mod.update_tier0_behavior_aggregates(
+                session,
+                user_id="u-friction",
+                event_id=f"ev-f-{i}",
+                event_name="ui.studio.abandoned",
+                feature_key="studio.abandon",
+                persona_track="Backend",
+                payload={"properties": {}},
+            )
+        ambient_mod.update_tier0_behavior_aggregates(
+            session,
+            user_id="u-friction",
+            event_id="ev-saved",
+            event_name="ui.job.saved_interest",
+            feature_key="radar.save",
+            persona_track="Backend",
+            payload={"properties": {"job_country": "UAE", "normalized_role": "Platform Engineer"}},
+        )
+        session.commit()
+
+        assert json.loads(prof.writing_style_prefs_json)["studio_abandoned"] == 3
+        assert json.loads(prof.dominant_locations_json)["UAE"] == 2
+        _facts, sugg = await ambient_mod.evaluate_distillation_and_proactive_rules(
+            session,
+            fake_redis,
+            prof=prof,
+            latest_event_id="ev-saved",
+            llm_client=None,
+            pipeline_overdue_count=2,
+        )
+        assert sugg is not None and sugg["rule_key"] == "studio_friction_detected"
+
+        # Separate user with overdue followups triggers pipeline_followup_overdue
+        prof_p = ambient_mod.update_tier0_behavior_aggregates(
+            session,
+            user_id="u-pipe",
+            event_id="ev-p1",
+            event_name="ui.jd.scrolled",
+            feature_key="radar.scroll",
+            persona_track="Data Engineer",
+            payload={"properties": {"scroll_depth_pct": 85}},
+        )
+        _f2, sugg_pipe = await ambient_mod.evaluate_distillation_and_proactive_rules(
+            session,
+            fake_redis,
+            prof=prof_p,
+            latest_event_id="ev-p1",
+            llm_client=None,
+            pipeline_overdue_count=2,
+        )
+        assert sugg_pipe is not None and sugg_pipe["rule_key"] == "pipeline_followup_overdue"
+
+
+@pytest.mark.asyncio
+async def test_get_top_memory_facts_python_cosine_fallback_and_cost_gate(sqlite_engine):
+    with Session(sqlite_engine) as session:
+        llm_q = StubLlmClient(configured=True)
+        # Cost guard: user with 0 facts skips remote embed_text call completely
+        empty_facts, empty_tok = await _get_top_memory_facts(session, "u-empty", "anything", llm_client=llm_q)  # type: ignore[arg-type]
+        assert empty_facts == [] and empty_tok == 0
+        assert len(llm_q.embed_calls) == 0
+
         v_target = [1.0] + [0.0] * 767
         v_other = [0.0, 1.0] + [0.0] * 766
         session.add(
@@ -127,9 +193,16 @@ async def test_get_top_memory_facts_python_cosine_fallback(sqlite_engine):
         )
         session.commit()
 
-        llm_q = StubLlmClient(configured=True, embedding=v_target)
-        facts = await _get_top_memory_facts(session, "u-mem", "riyadh roles", llm_client=llm_q, top_k=2)  # type: ignore[arg-type]
+        llm_q2 = StubLlmClient(configured=True, embedding=v_target, embed_tokens=14)
+        # Budget exhausted skips remote embedding while still retrieving via deterministic cosine fallback
+        facts_local, tok_local = await _get_top_memory_facts(
+            session, "u-mem", "riyadh roles", llm_client=llm_q2, top_k=2, allow_remote_embed=False  # type: ignore[arg-type]
+        )
+        assert len(facts_local) == 2 and tok_local == 0 and len(llm_q2.embed_calls) == 0
+
+        facts, embed_tok = await _get_top_memory_facts(session, "u-mem", "riyadh roles", llm_client=llm_q2, top_k=2)  # type: ignore[arg-type]
         assert facts[0] == "Prefers Riyadh hybrid roles"
+        assert embed_tok == 14
 
 
 class MockInternalHttp:
@@ -303,8 +376,8 @@ def test_agent_fastapi_routes_streaming_actions_usage_and_idor(sqlite_engine, fa
     assert len(nav_msgs) >= 1 and nav_msgs[0]["navigationCard"]["route"] == "/pipeline"
 
 
-def test_confirmed_api_defects_refine_replay_and_consent_bypass(sqlite_engine, fake_redis, monkeypatch):
-    """Documents confirmed API defects in proposal refine, action replay, and consent opt-out."""
+def test_hardened_api_refine_idempotency_consent_and_branching(sqlite_engine, fake_redis, monkeypatch):
+    """Verifies proposal validation/state machine, action replay protection, fail-closed consent, and branch isolation."""
     monkeypatch.setattr(app_main, "engine", sqlite_engine)
     monkeypatch.setattr(app_main, "llm_client", StubLlmClient(configured=False))
     mock_http = MockInternalHttp()
@@ -314,35 +387,55 @@ def test_confirmed_api_defects_refine_replay_and_consent_bypass(sqlite_engine, f
     client = TestClient(app_main.app)
     h_u1 = sign_identity_headers(
         secret=app_main.settings.internal_hmac_secret,
-        user_id="user-defect-1",
-        session_id="sess-d1",
-        analytics_anon_id="anon-d1",
+        user_id="user-hardened-1",
+        session_id="sess-h1",
+        analytics_anon_id="anon-h1",
     )
 
     th = client.post(
         "/api/v1/agent/threads",
         headers=h_u1,
-        json={"surface": "cv", "scope": "role", "doc_id": "doc-1", "job_id": "job-101", "title": "Defect Audit"},
+        json={"surface": "cv", "scope": "role", "doc_id": "doc-1", "job_id": "job-101", "title": "Hardened Thread"},
     )
     assert th.status_code == 201
     tid = th.json()["id"]
 
-    # Defect A: proposal 'refine' appends raw instruction without LLM rewrite or number validation
+    # 1. Missing consent key fails closed: streaming does NOT populate UserBehaviorProfileDB
     r_cv = client.post(
         f"/api/v1/agent/threads/{tid}/messages:stream",
         headers=h_u1,
         json={"prompt": "Tighten my first bullet", "mode": "Surgical"},
     )
-    prop_id = _parse_sse(r_cv.text)["proposal_card"][0]["id"]
-    ref = client.post(
+    evs_cv = _parse_sse(r_cv.text)
+    prop_id = evs_cv["proposal_card"][0]["id"]
+    cp1_id = evs_cv["done"][0]["checkpoint_id"]
+    with Session(sqlite_engine) as session:
+        assert session.get(UserBehaviorProfileDB, "user-hardened-1") is None
+
+    # 2. Proposal refine blocks unverified metric with HTTP 422, allows clean refine, and enforces apply state machine
+    bad_ref = client.post(
         f"/api/v1/agent/proposals/{prop_id}/resolve",
         headers=h_u1,
         json={"action": "refine", "refine_instruction": "Boost revenue 500%"},
     )
-    assert ref.status_code == 200
-    assert "(Boost revenue 500%)" in ref.json()["proposal"]["new_text"]
+    assert bad_ref.status_code == 422
+    assert bad_ref.json()["error_code"] == "UNVERIFIED_METRIC"
 
-    # Defect B: confirming an action card twice replays downstream mutation cleanly with HTTP 200
+    ok_ref = client.post(
+        f"/api/v1/agent/proposals/{prop_id}/resolve",
+        headers=h_u1,
+        json={"action": "refine", "refine_instruction": "Make this concise"},
+    )
+    assert ok_ref.status_code == 200
+    assert "(" not in ok_ref.json()["proposal"]["new_text"]
+    assert client.post(f"/api/v1/agent/proposals/{prop_id}/resolve", headers=h_u1, json={"action": "undo"}).status_code == 409
+
+    # Upstream document apply success transitions to applied; duplicate apply blocked with 409; undo then allowed
+    assert client.post(f"/api/v1/agent/proposals/{prop_id}/resolve", headers=h_u1, json={"action": "apply"}).status_code == 200
+    assert client.post(f"/api/v1/agent/proposals/{prop_id}/resolve", headers=h_u1, json={"action": "apply"}).status_code == 409
+    assert client.post(f"/api/v1/agent/proposals/{prop_id}/resolve", headers=h_u1, json={"action": "undo"}).status_code == 200
+
+    # 3. Confirming an action card twice returns 409 Conflict & mutates downstream only once
     r_sw = client.post(
         f"/api/v1/agent/threads/{tid}/messages:stream",
         headers=h_u1,
@@ -351,27 +444,62 @@ def test_confirmed_api_defects_refine_replay_and_consent_bypass(sqlite_engine, f
     ac_id = _parse_sse(r_sw.text)["action_card"][0]["id"]
     c1 = client.post(f"/api/v1/agent/actions/{ac_id}/confirm", headers=h_u1, json={"confirm": True})
     c2 = client.post(f"/api/v1/agent/actions/{ac_id}/confirm", headers=h_u1, json={"confirm": True})
-    assert c1.status_code == 200 and c2.status_code == 200
+    assert c1.status_code == 200 and c2.status_code == 409
     patch_calls = [c for c in mock_http.calls if c[0] == "PATCH" and "/active-persona" in c[1]]
-    assert len(patch_calls) == 2
+    assert len(patch_calls) == 1
 
-    # Defect C: streaming coach turns write UserBehaviorProfileDB even when consent opts out
-    fake_redis.kv["consent:user-defect-1"] = json.dumps({"ai_passive_learning": False})
-    r_optout = client.post(
+    # 4. Branching from cp1_id isolates branch messages away from sibling branch ('Switch to MLOps persona')
+    r_br = client.post(
+        f"/api/v1/agent/threads/{tid}/branch",
+        headers=h_u1,
+        json={"checkpoint_id": cp1_id, "new_prompt": "Rewrite opening executive line", "mode": "Executive"},
+    )
+    assert r_br.status_code == 200
+    branch_view = client.get(f"/api/v1/agent/threads/{tid}", headers=h_u1).json()
+    branch_prompts = [m["content_text"] for m in branch_view["messages"] if m["role"] == "user"]
+    assert "Switch to MLOps persona" not in branch_prompts
+    assert "Rewrite opening executive line" in branch_prompts
+    full_view = client.get(f"/api/v1/agent/threads/{tid}?all_branches=true", headers=h_u1).json()
+    assert len(full_view["messages"]) > len(branch_view["messages"])
+
+    # 5. Radar sweep action enforces 429 cooldown after first dispatch & SSE preserves newlines
+    r_sw1 = client.post(
         f"/api/v1/agent/threads/{tid}/messages:stream",
         headers=h_u1,
-        json={"prompt": "@Jobs show matches", "mode": "Surgical"},
+        json={"prompt": "Run radar sweep for MLOps", "mode": "Surgical"},
     )
-    assert r_optout.status_code == 200
-    with Session(sqlite_engine) as session:
-        prof = session.get(UserBehaviorProfileDB, "user-defect-1")
-        assert prof is not None
-        assert json.loads(prof.writing_style_prefs_json).get("mode:Surgical", 0) >= 1
+    sw_id1 = _parse_sse(r_sw1.text)["action_card"][0]["id"]
+    assert client.post(f"/api/v1/agent/actions/{sw_id1}/confirm", headers=h_u1, json={"confirm": True}).status_code == 200
+    r_sw2 = client.post(
+        f"/api/v1/agent/threads/{tid}/messages:stream",
+        headers=h_u1,
+        json={"prompt": "Run radar sweep for MLOps", "mode": "Surgical"},
+    )
+    sw_id2 = _parse_sse(r_sw2.text)["action_card"][0]["id"]
+    assert client.post(f"/api/v1/agent/actions/{sw_id2}/confirm", headers=h_u1, json={"confirm": True}).status_code == 429
+
+    # SSE progressive streaming emits initial thinking_step + preserves markdown newlines
+    monkeypatch.setattr(
+        app_main,
+        "llm_client",
+        StubLlmClient(configured=True, reply_json={"thinking_summary": "Done", "text": "Line 1\nLine 2\n- bullet", "quick_replies": ["Next"]}),
+    )
+    r_nl = client.post(
+        f"/api/v1/agent/threads/{tid}/messages:stream",
+        headers=h_u1,
+        json={"prompt": "Compare these roles and explain tradeoffs", "mode": "Executive"},
+    )
+    evs_nl = _parse_sse(r_nl.text)
+    assert len(evs_nl["thinking_step"]) == 2
+    joined_delta = "".join(d["delta"] for d in evs_nl["text_delta"])
+    assert "\n" in joined_delta and joined_delta == "Line 1\nLine 2\n- bullet"
 
 
 @pytest.mark.asyncio
-async def test_passive_learning_consent_defaults_fail_open(fake_redis):
-    assert await app_main._is_passive_learning_allowed(fake_redis, "user-with-missing-redis-key") is True
+async def test_passive_learning_consent_defaults_fail_closed(fake_redis):
+    assert await app_main._is_passive_learning_allowed(fake_redis, "user-with-missing-redis-key") is False
+    await fake_redis.setex("consent:user-optin", 300, json.dumps({"ai_passive_learning": True}))
+    assert await app_main._is_passive_learning_allowed(fake_redis, "user-optin") is True
     await fake_redis.setex("consent:user-optout", 300, json.dumps({"ai_passive_learning": False}))
     assert await app_main._is_passive_learning_allowed(fake_redis, "user-optout") is False
 
@@ -397,9 +525,9 @@ def test_memory_inspector_and_erasure_idor(sqlite_engine, fake_redis, monkeypatc
     mem = client.get("/api/v1/agent/memory", headers=h_u1).json()
     assert len(mem["memory_facts"]) == 1
 
-    # Cross-user delete blocked (404), owner dismiss succeeds, clear-all wipes profile/facts
+    # Cross-user delete blocked (404), owner dismiss succeeds, clear-all with include_threads wipes everything
     assert client.delete(f"/api/v1/agent/memory/{fid}", headers=h_u2).status_code == 404
     assert client.delete(f"/api/v1/agent/memory/{fid}", headers=h_u1).status_code == 200
     assert client.get("/api/v1/agent/memory", headers=h_u1).json()["memory_facts"] == []
-    assert client.delete("/api/v1/agent/memory", headers=h_u1).status_code == 200
+    assert client.delete("/api/v1/agent/memory?include_threads=true", headers=h_u1).status_code == 200
 

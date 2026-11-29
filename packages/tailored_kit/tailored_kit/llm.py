@@ -57,6 +57,7 @@ class LlmClient:
         temperature: float = 0.2,
         max_tokens: int = 1200,
         tier: str = "fast",
+        json_mode: bool = False,
     ) -> Tuple[Optional[str], Dict[str, Any]]:
         empty_usage: Dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "model": ""}
         if not self.is_configured:
@@ -70,13 +71,16 @@ class LlmClient:
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{g_model}:generateContent"
             )
+            gen_cfg: Dict[str, Any] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+            }
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "temperature": temperature,
-                    "maxOutputTokens": max_tokens,
-                },
+                "generationConfig": gen_cfg,
             }
             try:
                 async with httpx.AsyncClient(timeout=20.0) as client:
@@ -107,18 +111,21 @@ class LlmClient:
         if self.openai_api_key:
             try:
                 async with httpx.AsyncClient(timeout=20.0) as client:
+                    oa_body: Dict[str, Any] = {
+                        "model": o_model,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    }
+                    if json_mode:
+                        oa_body["response_format"] = {"type": "json_object"}
                     resp = await client.post(
                         "https://api.openai.com/v1/chat/completions",
                         headers={"Authorization": f"Bearer {self.openai_api_key}"},
-                        json={
-                            "model": o_model,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": user_prompt},
-                            ],
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                        },
+                        json=oa_body,
                     )
                     if resp.status_code < 400:
                         data = resp.json()
@@ -147,6 +154,7 @@ class LlmClient:
         temperature: float = 0.2,
         max_tokens: int = 1200,
         tier: str = "fast",
+        json_mode: bool = False,
     ) -> Optional[str]:
         text, _usage = await self.generate_text_with_usage(
             system_prompt,
@@ -154,14 +162,17 @@ class LlmClient:
             temperature=temperature,
             max_tokens=max_tokens,
             tier=tier,
+            json_mode=json_mode,
         )
         return text
 
-    async def embed_text(self, text: str, dim: int = 768) -> Optional[List[float]]:
+    async def embed_text_with_usage(self, text: str, dim: int = 768) -> Tuple[Optional[List[float]], int]:
         if not self.is_configured or not (text or "").strip():
-            return None
+            return None, 0
 
         raw_vec: Optional[List[float]] = None
+        tokens_used = 0
+        clipped = text[:6000]
 
         if self.gemini_api_key:
             url = (
@@ -174,7 +185,7 @@ class LlmClient:
                         url,
                         params={"key": self.gemini_api_key},
                         json={
-                            "content": {"parts": [{"text": text[:6000]}]},
+                            "content": {"parts": [{"text": clipped}]},
                             "outputDimensionality": dim,
                         },
                     )
@@ -182,6 +193,7 @@ class LlmClient:
                         emb = (resp.json().get("embedding") or {}).get("values")
                         if isinstance(emb, list) and emb:
                             raw_vec = [float(x) for x in emb]
+                            tokens_used = max(1, len(clipped) // 4)
                     else:
                         logger.warning("Gemini embedContent returned %s", resp.status_code)
             except Exception as exc:
@@ -195,21 +207,24 @@ class LlmClient:
                         headers={"Authorization": f"Bearer {self.openai_api_key}"},
                         json={
                             "model": self.openai_embed_model,
-                            "input": text[:6000],
+                            "input": clipped,
                             "dimensions": dim,
                         },
                     )
                     if resp.status_code < 400:
-                        rows = resp.json().get("data") or []
+                        data = resp.json()
+                        rows = data.get("data") or []
                         if rows and isinstance(rows[0].get("embedding"), list):
                             raw_vec = [float(x) for x in rows[0]["embedding"]]
+                            u = data.get("usage") or {}
+                            tokens_used = int(u.get("prompt_tokens") or max(1, len(clipped) // 4))
                     else:
                         logger.warning("OpenAI embeddings returned %s", resp.status_code)
             except Exception as exc:
                 logger.warning("OpenAI embeddings error: %s", exc)
 
         if not raw_vec:
-            return None
+            return None, 0
 
         if len(raw_vec) < dim:
             raw_vec = raw_vec + [0.0] * (dim - len(raw_vec))
@@ -217,7 +232,11 @@ class LlmClient:
             raw_vec = raw_vec[:dim]
 
         norm = math.sqrt(sum(v * v for v in raw_vec)) or 1.0
-        return [v / norm for v in raw_vec]
+        return [v / norm for v in raw_vec], tokens_used
+
+    async def embed_text(self, text: str, dim: int = 768) -> Optional[List[float]]:
+        vec, _tokens = await self.embed_text_with_usage(text, dim=dim)
+        return vec
 
 
 class LangfuseClient:

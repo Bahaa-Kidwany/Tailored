@@ -110,6 +110,7 @@ class StubLlmClient:
         embedding: Optional[List[float]] = None,
         prompt_tokens: int = 120,
         completion_tokens: int = 45,
+        embed_tokens: int = 16,
     ) -> None:
         self.is_configured = configured
         self.reply_json = reply_json
@@ -117,6 +118,7 @@ class StubLlmClient:
         self.embedding = embedding
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
+        self.embed_tokens = embed_tokens
         self.generate_calls: List[Dict[str, Any]] = []
         self.embed_calls: List[str] = []
 
@@ -127,6 +129,7 @@ class StubLlmClient:
         temperature: float = 0.2,
         max_tokens: int = 1200,
         tier: str = "fast",
+        json_mode: bool = False,
     ) -> Tuple[Optional[str], Dict[str, Any]]:
         self.generate_calls.append(
             {
@@ -135,6 +138,7 @@ class StubLlmClient:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "tier": tier,
+                "json_mode": json_mode,
             }
         )
         if not self.is_configured:
@@ -146,17 +150,21 @@ class StubLlmClient:
             "model": f"stub-{tier}",
         }
 
-    async def embed_text(self, text: str, dim: int = 768) -> Optional[List[float]]:
+    async def embed_text_with_usage(self, text: str, dim: int = 768) -> Tuple[Optional[List[float]], int]:
         self.embed_calls.append(text)
         if not self.is_configured:
-            return None
+            return None, 0
         if self.embedding is not None:
-            return list(self.embedding)
+            return list(self.embedding), self.embed_tokens
         # Unit vector slightly shifted by text hash length
         v = [0.0] * dim
         idx = abs(hash(text)) % dim
         v[idx] = 1.0
-        return v
+        return v, self.embed_tokens
+
+    async def embed_text(self, text: str, dim: int = 768) -> Optional[List[float]]:
+        vec, _tok = await self.embed_text_with_usage(text, dim=dim)
+        return vec
 
 
 @pytest.fixture()

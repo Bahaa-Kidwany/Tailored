@@ -94,8 +94,59 @@ async def test_llm_and_langfuse_unconfigured_fallback():
     txt, usage = await llm.generate_text_with_usage("sys", "user", tier="full")
     assert txt is None and usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0
     assert await llm.embed_text("Senior Python Engineer") is None
+    vec, etok = await llm.embed_text_with_usage("Senior Python Engineer")
+    assert vec is None and etok == 0
 
     lf = LangfuseClient(host="", public_key="", secret_key="")
     assert lf.is_configured is False
     await lf.record_trace("tr-1", "coach.turn", "u-1", {"prompt": "hi"}, {"text": "ok"})
     await lf.record_score("tr-1", "proposal_resolution", 1.0, "applied")
+
+
+@pytest.mark.asyncio
+async def test_llm_json_mode_and_embed_usage_payloads(monkeypatch):
+    import httpx
+
+    captured = []
+
+    class _MockAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, params=None, headers=None, json=None):
+            captured.append({"url": url, "json": json})
+
+            class _Resp:
+                status_code = 200
+
+                def json(self_inner):
+                    if "embedContent" in url:
+                        return {"embedding": {"values": [3.0, 4.0]}}
+                    if "embeddings" in url:
+                        return {"data": [{"embedding": [3.0, 4.0]}], "usage": {"prompt_tokens": 9}}
+                    return {
+                        "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}],
+                        "usageMetadata": {"promptTokenCount": 25, "candidatesTokenCount": 7},
+                    }
+
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _MockAsyncClient)
+    llm_g = LlmClient(gemini_api_key="g-key", openai_api_key="")
+    out, usage = await llm_g.generate_text_with_usage("sys", "usr", json_mode=True)
+    assert out == '{"ok": true}'
+    assert usage["prompt_tokens"] == 25 and usage["completion_tokens"] == 7
+    assert captured[0]["json"]["generationConfig"]["responseMimeType"] == "application/json"
+
+    vec_g, g_tok = await llm_g.embed_text_with_usage("abcd" * 5, dim=4)
+    assert vec_g is not None and len(vec_g) == 4 and g_tok == 5
+
+    llm_o = LlmClient(gemini_api_key="", openai_api_key="o-key")
+    vec_o, o_tok = await llm_o.embed_text_with_usage("hello", dim=4)
+    assert vec_o is not None and o_tok == 9

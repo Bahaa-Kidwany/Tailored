@@ -63,12 +63,37 @@ def update_tier0_behavior_aggregates(
         role = str(props.get("normalized_role") or persona_track or "Engineer")
         locs[country] = int(locs.get(country, 0)) + 1
         roles[role] = int(roles.get(role, 0)) + 1
+    elif event_name == "ui.jd.scrolled":
+        scroll_pct = int(props.get("scroll_depth_pct") or props.get("depth_pct") or 0)
+        if scroll_pct >= 60:
+            role = str(props.get("normalized_role") or persona_track or "Engineer")
+            roles[role] = int(roles.get(role, 0)) + 1
+    elif event_name == "ui.job.saved_interest":
+        country = str(props.get("job_country") or props.get("country") or "Unknown")
+        role = str(props.get("normalized_role") or persona_track or "Engineer")
+        locs[country] = int(locs.get(country, 0)) + 2
+        roles[role] = int(roles.get(role, 0)) + 2
     elif event_name == "ui.job.hidden" or feature_key == "radar.job.hide":
         country = str(props.get("job_country") or "Unknown")
         locs[f"hidden:{country}"] = int(locs.get(f"hidden:{country}", 0)) + 1
     elif event_name == "ui.skill_gap.clicked" or feature_key == "job.skill_gap.click":
         sk = str(props.get("skill_token") or "Unknown")
         gaps[sk] = int(gaps.get(sk, 0)) + 1
+    elif event_name == "ui.persona.switched":
+        to_persona = str(props.get("to_persona") or persona_track or "default")
+        key = f"persona_switch:{to_persona}"
+        style[key] = int(style.get(key, 0)) + 1
+    elif event_name == "ui.studio.abandoned":
+        style["studio_abandoned"] = int(style.get("studio_abandoned", 0)) + 1
+    elif event_name == "ui.studio.manual_undo_loop":
+        style["undo_loop"] = int(style.get("undo_loop", 0)) + 1
+    elif event_name == "ui.radar.searched":
+        country = str(props.get("job_country") or props.get("country") or "").strip()
+        q_role = str(props.get("query") or props.get("normalized_role") or "").strip()
+        if country:
+            locs[country] = int(locs.get(country, 0)) + 1
+        if q_role:
+            roles[q_role] = int(roles.get(q_role, 0)) + 1
     elif event_name == "ui.proposal.resolved":
         res = str(props.get("resolution") or "")
         refine = str(props.get("refine_preset") or "")
@@ -192,6 +217,9 @@ async def evaluate_distillation_and_proactive_rules(
     prof: UserBehaviorProfileDB,
     latest_event_id: str,
     llm_client: Optional[LlmClient] = None,
+    pipeline_overdue_count: int = 0,
+    allow_remote_embed: bool = True,
+    usage_out: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[BehavioralMemoryFactDB], Optional[Dict[str, Any]]]:
     """
     Tier 1 memory distillation + Calm Proactive Suggestion evaluation with strict cooldowns.
@@ -235,7 +263,14 @@ async def evaluate_distillation_and_proactive_rules(
                     embedding=emb,
                 )
 
-        emb = await llm_client.embed_text(fact_text, dim=768) if llm_client else None
+        emb: Optional[List[float]] = None
+        if allow_remote_embed and llm_client:
+            if hasattr(llm_client, "embed_text_with_usage"):
+                emb, tok = await llm_client.embed_text_with_usage(fact_text, dim=768)
+                if usage_out is not None and tok:
+                    usage_out["embed_tokens"] = int(usage_out.get("embed_tokens", 0)) + int(tok)
+            else:
+                emb = await llm_client.embed_text(fact_text, dim=768)
         return _upsert_memory_fact(
             session,
             user_id=prof.user_id,
@@ -323,6 +358,20 @@ async def evaluate_distillation_and_proactive_rules(
             f"Seeing more {top_loc[0]} roles in your browsing",
             f"Add {top_loc[0]} as an active Radar search location for better daily matches?",
             "/profile",
+        )
+    elif int(style.get("studio_abandoned", 0)) >= 3 or int(style.get("undo_loop", 0)) >= 3:
+        candidate = (
+            "studio_friction_detected",
+            "Switch to focused 1-bullet Surgical mode?",
+            "Detected multiple CV Studio undo/abandon loops — use Surgical Coach edits for zero-rewrite precision.",
+            "/studio",
+        )
+    elif pipeline_overdue_count >= 1:
+        candidate = (
+            "pipeline_followup_overdue",
+            f"{pipeline_overdue_count} overdue follow-up reminder(s)",
+            f"You have {pipeline_overdue_count} application thread(s) overdue for follow-up in Pipeline CRM.",
+            "/pipeline",
         )
 
     if candidate:

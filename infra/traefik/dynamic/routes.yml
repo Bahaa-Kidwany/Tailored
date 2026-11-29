@@ -22,6 +22,11 @@ http:
         average: 150
         burst: 300
 
+    rate-limit-agent:
+      rateLimit:
+        average: 30
+        burst: 60
+
     auth-forward:
       forwardAuth:
         address: "http://auth-service:8001/internal/verify"
@@ -121,7 +126,7 @@ http:
       entryPoints: [web]
       priority: 50
       rule: "PathPrefix(`/api/v1/agent`)"
-      middlewares: [auth-forward, sse-no-buffer, security-headers]
+      middlewares: [auth-forward, rate-limit-agent, sse-no-buffer, security-headers]
       service: ai-agent-svc
 
     pipeline-protected:

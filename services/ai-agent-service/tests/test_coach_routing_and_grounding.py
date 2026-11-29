@@ -11,6 +11,7 @@ from app.coach import (
     classify_turn_intent,
     extract_quantitative_tokens,
     generate_coach_reply,
+    refine_proposal_text,
     verify_numbers_against_context,
 )
 from tests.conftest import StubLlmClient
@@ -146,7 +147,7 @@ def test_extract_and_verify_numbers_against_context():
 
     # Fabricated number blocked when absent from profile and prior turns
     ok_bad, missing_bad = verify_numbers_against_context("Increased revenue by 87% across $500k", digest_without, [])
-    assert ok_bad is False and missing_bad == ["87%", "$500"]
+    assert ok_bad is False and missing_bad == ["87%", "$500k"]
 
     # User-supplied number in prior turn satisfies grounding check
     ok_user, missing_user = verify_numbers_against_context(
@@ -381,23 +382,129 @@ def test_compact_prompt_and_behavior_summary():
     assert len(compact) <= 4800
 
 
-def test_confirmed_defects_routing_collisions_and_grounding_bypass():
-    """Documents confirmed production edge-case defects via deterministic assertions."""
-    # Defect 1: 'summary' in strategy keywords hijacks CV summary rewrite prompts on cv surface
-    r_summary = classify_turn_intent("Rewrite my summary strongly", surface="cv", mode="Executive", scope="role")
-    assert r_summary["intent"] == "strategy"
+def test_fixed_routing_chitchat_multistep_pipeline_stages_and_urls():
+    # Chitchat stays Tier-0 with zero HTTP slice fetches
+    r_chat = classify_turn_intent("Thanks!", surface="workspace", mode="Surgical", scope="workspace")
+    assert r_chat["intent"] == "chitchat"
+    assert r_chat["llm_tier"] == "tier0_zero_llm"
+    assert r_chat["required_slices"] == set()
 
-    # Defect 2: 'open ' substring hijacks 'open source' CV edit requests to navigate at tier0
+    # Former collisions fixed: 'summary' rewrite on CV routes to cv_edit; 'open source' routes to cv_edit
+    r_sum = classify_turn_intent("Rewrite my summary strongly", surface="cv", mode="Executive", scope="role")
+    assert r_sum["intent"] == "cv_edit" and r_sum["llm_tier"] == "tier3_full"
+
     r_open = classify_turn_intent("Improve my open source section", surface="cv", mode="Surgical", scope="role")
-    assert r_open["intent"] == "navigate"
+    assert r_open["intent"] == "cv_edit" and r_open["llm_tier"] == "tier2_fast"
 
-    # Defect 3: bare suffix numbers ('2.5M') / multiplier words ('doubled') are ignored,
-    # and digit-substring matching lets '10%' pass if '100' exists anywhere in evidence_blob
-    assert extract_quantitative_tokens("Scaled traffic to 2.5M and doubled throughput") == []
-    ok_bypass, missing_bypass = verify_numbers_against_context(
+    # Compound multi-step plan across domains builds ordered audit + navigation plan
+    r_multi = classify_turn_intent("Find top Riyadh jobs and tailor my CV", surface="workspace", mode="Surgical", scope="workspace")
+    assert r_multi["intent"] == "multi_step_plan" and r_multi["llm_tier"] == "tier3_full"
+    turn_multi = build_coach_turn(
+        prompt="Find top Riyadh jobs and tailor my CV",
+        surface="workspace",
+        mode="Surgical",
+        profile_summary=_sample_digest(),
+        job_ctx={},
+        prior_user_texts=[],
+        memory_facts=[],
+        saved_docs=[{"doc_id": "d1"}],
+        radar_jobs=_sample_jobs(),
+        pipeline_items=[{"id": "p1", "company_name": "Noon", "is_overdue": True}],
+        intent_info=r_multi,
+    )
+    assert len(turn_multi["audit"]["items"]) == 3
+    assert turn_multi["navigation_card"]["route"] == "/studio?job_id=101"
+
+    # Pipeline stage mapping handles offer / rejected accurately & Radar q_filter is URL-encoded
+    turn_offer = build_coach_turn(
+        prompt="Move Swvl to offer in pipeline",
+        surface="workspace",
+        mode="Surgical",
+        profile_summary=_sample_digest(),
+        job_ctx={},
+        prior_user_texts=[],
+        memory_facts=[],
+        radar_jobs=_sample_jobs(),
+    )
+    assert turn_offer["action_card"]["payload"]["status"] == "offer"
+    nav_enc = _resolve_navigation_target("Go to radar for Cairo C++", _sample_jobs(), [])
+    assert nav_enc["route"] == "/radar?q=Cairo+C%2B%2B"
+
+
+def test_hardened_numeric_grounding_suffixes_and_isolation():
+    tokens = extract_quantitative_tokens("Scaled traffic to 2.5M and doubled throughput across 10+ years")
+    assert "2.5M" in tokens and "doubled" in tokens and "10+ years" in tokens
+
+    # Blocks '10%' even when 'p100' ID or 'Python 101' skill exists in profile
+    ok_id, missing_id = verify_numbers_against_context(
         "Boosted ARR by 10%",
         {"personas": [{"persona_id": "p100", "core_skills": ["Python 101"]}]},
         [],
     )
-    assert ok_bypass is True and missing_bypass == []
+    assert ok_id is False and missing_id == ["10%"]
+
+    # Blocks scale inflation ('$500k' when profile only mentions '$500')
+    ok_scale, missing_scale = verify_numbers_against_context(
+        "Saved $500k in cloud bills",
+        {"personas": [{"verified_metrics": ["$500"], "top_achievements": ["Saved $500 monthly"]}]},
+        [],
+    )
+    assert ok_scale is False and missing_scale == ["$500k"]
+
+    # Untrusted feed job payloads are separated & recent assistant+user messages included
+    compact = _compact_context_for_llm(
+        profile_summary=_sample_digest(),
+        job_ctx=_sample_jobs()[0],
+        radar_jobs=_sample_jobs(),
+        saved_docs=[],
+        pipeline_items=[],
+        memory_facts=[],
+        behavior_summary="",
+        rolling_summary=None,
+        prior_user_texts=["Prior Q"],
+        prompt="Compare these roles",
+        recent_messages=[{"role": "user", "text": "Hi"}, {"role": "assistant", "text": "Ready"}],
+    )
+    assert "untrusted_external_data" in compact and "conversation_window" in compact
+
+
+@pytest.mark.asyncio
+async def test_refine_proposal_text_grounding_and_llm_mode():
+    digest = _sample_digest(with_metrics=True)
+    # Blocks hallucinated numbers in refine instruction before calling LLM
+    llm_stub = StubLlmClient(configured=True, reply_json={"new_text": "Unused"})
+    bad_txt, bad_meta = await refine_proposal_text(
+        old_text="Built APIs.",
+        current_new_text="Engineered FastAPI pipelines — Cut latency by 42%.",
+        instruction="Claim 900% revenue boost",
+        profile_summary=digest,
+        prior_user_texts=[],
+        llm_client=llm_stub,  # type: ignore[arg-type]
+    )
+    assert bad_txt == "" and bad_meta["error"] == "unverified_metric"
+    assert len(llm_stub.generate_calls) == 0
+
+    # Valid concise deterministic rewrite does NOT echo parenthesized instruction
+    concise_txt, concise_meta = await refine_proposal_text(
+        old_text="Built APIs.",
+        current_new_text="Having delivered 42% faster execution, directly aligned with Swvl needs.",
+        instruction="Make this shorter and concise",
+        profile_summary=digest,
+        prior_user_texts=[],
+        llm_client=None,
+    )
+    assert "(" not in concise_txt and concise_meta["tier_used"] == "tier0_zero_llm"
+
+    # Configured LLM rewrite sets json_mode=True and respects verified numbers
+    llm_ok = StubLlmClient(configured=True, reply_json={"new_text": "Spearheaded FastAPI routing, cutting latency 42%."})
+    ok_txt, ok_meta = await refine_proposal_text(
+        old_text="Built APIs.",
+        current_new_text="Engineered FastAPI pipelines.",
+        instruction="Make executive",
+        profile_summary=digest,
+        prior_user_texts=[],
+        llm_client=llm_ok,  # type: ignore[arg-type]
+    )
+    assert "42%" in ok_txt and ok_meta["tier_used"] == "tier2_fast"
+    assert llm_ok.generate_calls[0]["json_mode"] is True
 
