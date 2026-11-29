@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -690,3 +691,119 @@ async def internal_profile_summary(
             )
         )
         return data
+
+
+_METRIC_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?%|\$\d+(?:,\d+)*(?:\.\d+)?|\b\d+(?:\.\d+)?x\b|\b\d+(?:,\d+)*\s*(?:ms|sec|seconds|users|routes|dispatches|requests|rps)\b)",
+    re.IGNORECASE,
+)
+
+
+@app.get("/internal/profiles/{user_id}/agent-digest")
+async def internal_profile_agent_digest(
+    user_id: str, _: RequestContext = Depends(require_internal_service)
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        mp = session.exec(select(MasterProfileDB).where(MasterProfileDB.user_id == user_id)).first()
+        if not mp:
+            return {
+                "user_id": user_id,
+                "exists": False,
+                "full_name": "",
+                "current_location": "Cairo, Egypt",
+                "willing_to_relocate": True,
+                "target_locations": [],
+                "active_persona_id": None,
+                "personas": [],
+            }
+        locations = session.exec(select(TargetLocationDB).where(TargetLocationDB.profile_id == mp.id)).all()
+        personas_db = session.exec(select(CareerPersonaDB).where(CareerPersonaDB.profile_id == mp.id)).all()
+        personas_out: List[Dict[str, Any]] = []
+        for p in personas_db:
+            skills_dict = json.loads(p.skills_json or "{}")
+            core_skills = (
+                (skills_dict.get("core_skills") or [])
+                + (skills_dict.get("frameworks_and_libraries") or [])
+                + (skills_dict.get("tools_and_platforms") or [])
+            )[:12]
+            exps = json.loads(p.experience_highlights_json or "[]")
+            achievements: List[str] = []
+            metrics: List[str] = []
+            for exp in exps:
+                for ach in exp.get("achievements") or []:
+                    ach_s = str(ach).strip()
+                    if ach_s:
+                        if len(achievements) < 3:
+                            achievements.append(ach_s[:180])
+                        for m in _METRIC_RE.finditer(ach_s):
+                            tok = m.group(0).strip()
+                            if tok not in metrics:
+                                metrics.append(tok)
+            personas_out.append(
+                {
+                    "persona_id": p.persona_id,
+                    "target_title": p.target_title,
+                    "is_primary": p.is_primary or (mp.active_persona_id == p.persona_id),
+                    "seniority_level": p.seniority_level,
+                    "years_of_experience": p.years_of_experience,
+                    "core_skills": core_skills,
+                    "verified_metrics": metrics[:8],
+                    "top_achievements": achievements,
+                }
+            )
+        return {
+            "user_id": user_id,
+            "exists": True,
+            "full_name": mp.full_name,
+            "current_location": f"{mp.current_city}, {mp.current_country}".strip(", "),
+            "willing_to_relocate": mp.willing_to_relocate,
+            "target_locations": [
+                {
+                    "city": l.city,
+                    "country": l.country,
+                    "work_modes": json.loads(l.work_modes or "[]"),
+                }
+                for l in locations
+            ][:5],
+            "active_persona_id": mp.active_persona_id,
+            "personas": personas_out,
+        }
+
+
+@app.patch("/internal/profiles/{user_id}/active-persona")
+async def internal_switch_active_persona(
+    user_id: str,
+    payload: ActivePersonaPatch,
+    _: RequestContext = Depends(require_internal_service),
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        mp = session.exec(select(MasterProfileDB).where(MasterProfileDB.user_id == user_id)).first()
+        if not mp:
+            raise NotFoundError("Master profile not found.")
+        personas = session.exec(select(CareerPersonaDB).where(CareerPersonaDB.profile_id == mp.id)).all()
+        target = next(
+            (p for p in personas if p.persona_id == payload.persona_id or payload.persona_id.lower() in p.target_title.lower()),
+            None,
+        )
+        new_pid = target.persona_id if target else payload.persona_id
+        for p in personas:
+            p.is_primary = p.persona_id == new_pid
+            session.add(p)
+        mp.active_persona_id = new_pid
+        mp.version += 1
+        mp.updated_at = utc_now()
+        session.add(mp)
+        _enqueue_outbox(
+            session,
+            event_type="profile.updated",
+            user_id=user_id,
+            anon_id=None,
+            feature_key="ai.agent.persona_switch",
+            payload={"user_id": user_id, "active_persona_id": new_pid},
+        )
+        session.commit()
+        return {
+            "active_persona_id": mp.active_persona_id,
+            "target_title": target.target_title if target else new_pid,
+            "version": mp.version,
+        }

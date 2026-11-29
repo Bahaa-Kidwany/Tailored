@@ -4,7 +4,7 @@ import json
 import logging
 import urllib.parse
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -667,3 +667,44 @@ async def internal_overdue_followups(
             }
             for it in rows
         ]
+
+
+@app.get("/internal/pipeline/by-user/{user_id}")
+async def internal_pipeline_by_user(
+    user_id: str,
+    limit: int = Query(default=12, ge=1, le=50),
+    _: RequestContext = Depends(require_internal_service),
+) -> List[Dict[str, Any]]:
+    now = datetime.now(timezone.utc)
+    with Session(engine) as session:
+        rows = session.exec(
+            select(PipelineItemDB)
+            .where(PipelineItemDB.user_id == user_id)
+            .order_by(PipelineItemDB.updated_at.desc())
+            .limit(limit)
+        ).all()
+        out: List[Dict[str, Any]] = []
+        for it in rows:
+            rounds = session.exec(
+                select(InterviewRoundNoteDB).where(InterviewRoundNoteDB.pipeline_item_id == it.id)
+            ).all()
+            due = it.follow_up_due_at
+            if due and due.tzinfo is None:
+                due = due.replace(tzinfo=timezone.utc)
+            out.append(
+                {
+                    "id": it.id,
+                    "job_id": it.job_id,
+                    "company_name": it.company_snapshot,
+                    "job_title": it.job_title_snapshot,
+                    "status": it.status,
+                    "recruiter_email": it.recruiter_email,
+                    "tailored_cv_doc_id": it.tailored_cv_doc_id,
+                    "cover_letter_doc_id": it.cover_letter_doc_id,
+                    "applied_at": it.applied_at.isoformat() if it.applied_at else None,
+                    "follow_up_due_at": due.isoformat() if due else None,
+                    "is_overdue": bool(it.status == "applied" and due and due <= now),
+                    "rounds_count": len(rounds),
+                }
+            )
+        return out

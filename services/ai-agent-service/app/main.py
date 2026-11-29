@@ -37,6 +37,7 @@ from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
 from app.ambient import (
     evaluate_distillation_and_proactive_rules,
+    update_agent_self_interaction,
     update_tier0_behavior_aggregates,
 )
 from app.coach import _get_top_memory_facts, generate_coach_reply
@@ -198,10 +199,41 @@ async def lifespan(app: FastAPI):
         if env.event_type == "user.erasure.requested":
             if uid:
                 _delete_user_ai_data(uid)
+                await redis_client.delete(
+                    f"agent:digest:profile:{uid}",
+                    f"agent:digest:feed:{uid}",
+                    f"agent:digest:docs:{uid}",
+                    f"agent:digest:pipeline:{uid}",
+                )
             return
 
         if not uid:
             return
+
+        # Invalidate cached agent digests immediately when upstream state changes
+        if env.event_type in ("profile.updated", "persona.changed"):
+            await redis_client.delete(f"agent:digest:profile:{uid}", f"agent:digest:feed:{uid}")
+            return
+        if env.event_type.startswith("pipeline."):
+            await redis_client.delete(f"agent:digest:pipeline:{uid}")
+            return
+        if env.event_type.startswith("documents.") or env.event_type.startswith("latex."):
+            await redis_client.delete(f"agent:digest:docs:{uid}")
+            return
+
+        # Record user interactions with the AI Agent itself (Tier 0, $0 cost)
+        if env.event_type in ("ai.proposal.resolved", "ai.action.confirmed", "ai.navigation.clicked", "ai.coach.mode_used"):
+            if await _is_passive_learning_allowed(redis_client, uid):
+                with Session(engine) as session:
+                    update_agent_self_interaction(
+                        session,
+                        user_id=uid,
+                        interaction_type=env.event_type,
+                        payload=p,
+                    )
+                    session.commit()
+            return
+
         if env.event_type not in ALLOWLIST_BEHAVIOR_EVENTS and p.get("event_name") not in ALLOWLIST_BEHAVIOR_EVENTS:
             return
         if not await _is_passive_learning_allowed(redis_client, uid):
@@ -250,7 +282,14 @@ async def lifespan(app: FastAPI):
 
     consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,
-        topics=["telemetry.interactions.v1", "identity.lifecycle.v1", "pipeline.events.v1"],
+        topics=[
+            "telemetry.interactions.v1",
+            "identity.lifecycle.v1",
+            "pipeline.events.v1",
+            "profile.events.v1",
+            "documents.events.v1",
+            "ai.events.v1",
+        ],
         group_id="ai-behavior-cg",
         handler=on_behavior_event,
         dlq_producer=producer,

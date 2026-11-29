@@ -1068,3 +1068,33 @@ async def internal_apply_proposal(
         )
         session.commit()
         return {"doc_id": doc.doc_id, "active_version_no": doc.active_version_no}
+
+
+@app.get("/internal/documents/by-user/{user_id}")
+async def internal_documents_by_user(
+    user_id: str,
+    limit: int = Query(default=10, ge=1, le=50),
+    _: RequestContext = Depends(require_internal_service),
+) -> List[Dict[str, Any]]:
+    with Session(engine) as session:
+        docs = session.exec(
+            select(GeneratedDocumentDB)
+            .where(GeneratedDocumentDB.user_id == user_id)
+            .order_by(GeneratedDocumentDB.updated_at.desc())
+            .limit(limit)
+        ).all()
+        return [
+            {
+                "doc_id": d.doc_id,
+                "doc_type": d.doc_type,
+                "job_id": d.job_id,
+                "job_title": d.job_title,
+                "company_name": d.company_name,
+                "fit_score": round(float(d.fit_score or 0.0), 1),
+                "status": d.status,
+                "compile_status": d.compile_status,
+                "active_version_no": d.active_version_no,
+                "updated_at": d.updated_at.isoformat(),
+            }
+            for d in docs
+        ]

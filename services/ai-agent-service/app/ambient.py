@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import math
@@ -93,6 +94,53 @@ def update_tier0_behavior_aggregates(
     return prof
 
 
+def update_agent_self_interaction(
+    session: Session,
+    *,
+    user_id: str,
+    interaction_type: str,
+    payload: Dict[str, Any],
+) -> UserBehaviorProfileDB:
+    """Tier 0 zero-LLM recorder of user interactions with the AI Agent itself."""
+    prof = session.get(UserBehaviorProfileDB, user_id)
+    if not prof:
+        prof = UserBehaviorProfileDB(user_id=user_id)
+        session.add(prof)
+        session.flush()
+
+    style = json.loads(prof.writing_style_prefs_json or "{}")
+    if interaction_type == "ai.proposal.resolved":
+        res = str(payload.get("resolution") or "").lower()
+        if res == "applied":
+            style["applied"] = int(style.get("applied", 0)) + 1
+        elif res in ("skipped", "undone"):
+            style["skipped"] = int(style.get("skipped", 0)) + 1
+        total = int(style.get("applied", 0)) + int(style.get("skipped", 0))
+        if total > 0:
+            prof.avg_proposal_accept_rate = round(int(style.get("applied", 0)) / total, 3)
+    elif interaction_type == "ai.action.confirmed":
+        act_type = str(payload.get("action_type") or "unknown")
+        confirmed = bool(payload.get("confirmed", True))
+        bucket = "confirm" if confirmed else "cancel"
+        key = f"{bucket}:{act_type}"
+        style[key] = int(style.get(key, 0)) + 1
+    elif interaction_type == "ai.navigation.clicked":
+        route = str(payload.get("route") or "/")
+        key = f"nav:{route}"
+        style[key] = int(style.get(key, 0)) + 1
+    elif interaction_type == "ai.coach.mode_used":
+        mode = str(payload.get("mode") or "Surgical")
+        key = f"mode:{mode}"
+        style[key] = int(style.get(key, 0)) + 1
+
+    prof.writing_style_prefs_json = json.dumps(style)
+    prof.total_events_processed += 1
+    prof.updated_at = utc_now()
+    session.add(prof)
+    session.flush()
+    return prof
+
+
 def _upsert_memory_fact(
     session: Session,
     *,
@@ -153,6 +201,40 @@ async def evaluate_distillation_and_proactive_rules(
     emitted_suggestion: Optional[Dict[str, Any]] = None
 
     async def _store_fact(category: str, fact_text: str) -> BehavioralMemoryFactDB:
+        existing = session.exec(
+            select(BehavioralMemoryFactDB).where(
+                BehavioralMemoryFactDB.user_id == prof.user_id,
+                BehavioralMemoryFactDB.category == category,
+                BehavioralMemoryFactDB.status == "active",
+            )
+        ).first()
+        # Debounced change guard: skip paid/remote embedding if text is identical
+        # or already reinforced within the past 6 hours with a populated vector.
+        if existing and existing.embedding is not None:
+            if existing.fact_text == fact_text:
+                emb = list(existing.embedding)
+                return _upsert_memory_fact(
+                    session,
+                    user_id=prof.user_id,
+                    category=category,
+                    fact_text=fact_text,
+                    source_event_id=latest_event_id,
+                    embedding=emb,
+                )
+            reinforced = existing.last_reinforced_at
+            if reinforced and reinforced.tzinfo is None:
+                reinforced = reinforced.replace(tzinfo=timezone.utc)
+            if reinforced and (datetime.now(timezone.utc) - reinforced) < timedelta(hours=6):
+                emb = list(existing.embedding)
+                return _upsert_memory_fact(
+                    session,
+                    user_id=prof.user_id,
+                    category=category,
+                    fact_text=fact_text,
+                    source_event_id=latest_event_id,
+                    embedding=emb,
+                )
+
         emb = await llm_client.embed_text(fact_text, dim=768) if llm_client else None
         return _upsert_memory_fact(
             session,

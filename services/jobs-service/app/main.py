@@ -835,3 +835,151 @@ async def internal_job_fit_context(
             else None
         )
         return _job_to_dict(job, fit=fit)
+
+
+@app.get("/internal/jobs/agent-feed")
+async def internal_agent_feed(
+    request: Request,
+    user_id: str = Query(...),
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=12, ge=1, le=50),
+    _: RequestContext = Depends(require_internal_service),
+) -> Dict[str, Any]:
+    profile_summary = await _fetch_user_profile(request.app.state.internal_http, user_id)
+    q_low = (q or "").strip().lower()
+    with Session(engine) as session:
+        jobs = session.exec(select(JobDB).where(JobDB.is_active == True)).all()  # noqa: E712
+        interactions = {
+            i.job_id: i
+            for i in session.exec(
+                select(UserJobInteractionDB).where(UserJobInteractionDB.user_id == user_id)
+            ).all()
+        }
+        hidden_count = sum(1 for i in interactions.values() if i.is_hidden)
+        interest_count = sum(1 for i in interactions.values() if i.in_interest_list)
+        compact_items: List[Dict[str, Any]] = []
+        for job in jobs:
+            inter = interactions.get(job.id)
+            if inter and inter.is_hidden:
+                continue
+            fit = _score_and_cache(session, user_id=user_id, job=job, profile_summary=profile_summary)
+            skills = json.loads(job.parsed_skills_json or "[]")
+            if q_low:
+                hay = f"{job.title} {job.company_name} {job.location} {job.work_mode} {' '.join(skills)} {job.raw_description[:400]}".lower()
+                if q_low not in hay:
+                    continue
+            guidance = json.loads(fit.tailoring_guidance_json or "{}")
+            missing_skills = guidance.get("missing_skills") or []
+            compact_items.append(
+                {
+                    "id": job.id,
+                    "legacy_int_id": job.legacy_int_id,
+                    "title": job.title,
+                    "company_name": job.company_name,
+                    "location": job.location,
+                    "work_mode": job.work_mode,
+                    "source_type": job.source_type,
+                    "recruiter_email": job.recruiter_email,
+                    "fit_score": round(fit.overall_score, 1),
+                    "match_level": fit.match_level,
+                    "best_persona_id": fit.best_persona_id,
+                    "is_interested": bool(inter and inter.in_interest_list),
+                    "parsed_skills": skills[:8],
+                    "missing_skills": missing_skills[:5],
+                }
+            )
+        session.commit()
+        compact_items.sort(key=lambda x: x["fit_score"], reverse=True)
+        return {
+            "total_active": len(jobs),
+            "interest_count": interest_count,
+            "hidden_count": hidden_count,
+            "items": compact_items[:limit],
+        }
+
+
+@app.post("/internal/jobs/{job_id}/triage")
+async def internal_job_triage(
+    job_id: str,
+    payload: Dict[str, Any],
+    _: RequestContext = Depends(require_internal_service),
+) -> Dict[str, Any]:
+    user_id = str(payload.get("user_id") or "").strip()
+    action = str(payload.get("action") or "save_interest").strip().lower()
+    if not user_id:
+        raise NotFoundError("user_id required")
+    with Session(engine) as session:
+        job = session.get(JobDB, job_id)
+        if not job and job_id.isdigit():
+            job = session.exec(select(JobDB).where(JobDB.legacy_int_id == int(job_id))).first()
+        if not job:
+            raise NotFoundError("Job not found.")
+        inter = session.get(UserJobInteractionDB, (user_id, job.id)) or UserJobInteractionDB(
+            user_id=user_id, job_id=job.id, ingest_origin="agent_chat"
+        )
+        if action in ("save_interest", "save", "interest"):
+            inter.in_interest_list = True
+            inter.is_hidden = False
+        elif action in ("remove_interest", "unsave"):
+            inter.in_interest_list = False
+        elif action in ("hide", "hide_job"):
+            inter.is_hidden = True
+            inter.in_interest_list = False
+        elif action in ("unhide", "unhide_job"):
+            inter.is_hidden = False
+        inter.updated_at = utc_now()
+        session.add(inter)
+        session.commit()
+        return {
+            "job_id": job.id,
+            "legacy_int_id": job.legacy_int_id,
+            "title": job.title,
+            "company_name": job.company_name,
+            "in_interest_list": inter.in_interest_list,
+            "is_hidden": inter.is_hidden,
+        }
+
+
+@app.post("/internal/jobs/agent-sweep")
+async def internal_agent_sweep(
+    payload: Dict[str, Any],
+    _: RequestContext = Depends(require_internal_service),
+) -> Dict[str, Any]:
+    user_id = str(payload.get("user_id") or "").strip()
+    query = str(payload.get("query") or "AI & Data Science").strip()
+    location = str(payload.get("location") or "Egypt, Saudi Arabia, Remote").strip()
+    enable_live_apify = bool(payload.get("enable_live_apify", False))
+    if not user_id:
+        raise NotFoundError("user_id required")
+    with Session(engine) as session:
+        run = ScrapeRunDB(
+            user_id=user_id,
+            query_text=query,
+            location=location,
+            status="queued",
+        )
+        session.add(run)
+        session.flush()
+        _enqueue_outbox(
+            session,
+            topic="jobs.commands.v1",
+            event_type="scrape.radar.requested",
+            user_id=user_id,
+            anon_id=None,
+            feature_key="ai.agent.radar_sweep",
+            partition_key=user_id,
+            payload={
+                "scrape_run_id": run.id,
+                "user_id": user_id,
+                "query": query,
+                "location": location,
+                "enable_live_apify": enable_live_apify,
+            },
+        )
+        session.commit()
+        return {
+            "scrape_run_id": run.id,
+            "query": query,
+            "location": location,
+            "status": "queued",
+        }
