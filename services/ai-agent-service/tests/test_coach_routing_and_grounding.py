@@ -11,6 +11,7 @@ from app.coach import (
     classify_turn_intent,
     extract_quantitative_tokens,
     generate_coach_reply,
+    normalize_prompt_for_topic_log,
     refine_proposal_text,
     verify_numbers_against_context,
 )
@@ -507,4 +508,27 @@ async def test_refine_proposal_text_grounding_and_llm_mode():
     )
     assert "42%" in ok_txt and ok_meta["tier_used"] == "tier2_fast"
     assert llm_ok.generate_calls[0]["json_mode"] is True
+
+
+def test_normalize_prompt_for_topic_log_scrubs_pii_and_classifies():
+    res_priv = normalize_prompt_for_topic_log(
+        "Tailor CV for Swvl https://swvl.jobs/123 or call +20 100 482 9102 and email ahmed@swvl.com with 42% gain",
+        intent="start_tailor",
+        known_companies=["Swvl", "Noon"],
+    )
+    tpl = res_priv["normalized_template"]
+    assert "ahmed@swvl.com" not in tpl and "<EMAIL>" in tpl
+    assert "https://swvl.jobs/123" not in tpl and "<URL>" in tpl
+    assert "+20 100 482 9102" not in tpl and "<PHONE>" in tpl
+    assert "swvl" not in tpl and "<COMPANY>" in tpl
+    assert "<NUM>" in tpl
+    assert len(res_priv["template_hash"]) == 16
+    assert res_priv["topic_key"] == "job_feed_search"
+
+    # Fine-grained subtopic buckets
+    assert normalize_prompt_for_topic_log("How should I negotiate salary package for Noon?", "strategy")["topic_key"] == "salary_negotiation"
+    assert normalize_prompt_for_topic_log("Prepare me for the ML technical screen interview", "strategy")["topic_key"] == "interview_prep"
+    assert normalize_prompt_for_topic_log("We cut latency by 42% on Swvl pricing", "cv_edit")["topic_key"] == "cv_quantify_metric"
+    assert normalize_prompt_for_topic_log("How many credits left in my billing pack?", "strategy")["topic_key"] == "credit_billing_question"
+    assert normalize_prompt_for_topic_log("Compare these two roles for me", "strategy")["topic_key"] == "job_compare"
 

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
 import clickhouse_connect
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, Query, Request, status
 from pydantic import BaseModel, Field
 
 from tailored_kit import (
@@ -194,6 +194,91 @@ ANALYTICS_COLUMNS = [
     "properties_json",
 ]
 
+AI_TOPIC_DDL = """
+CREATE TABLE IF NOT EXISTS tailored_analytics.ai_topic_logs
+(
+    event_id               UUID,
+    occurred_at            DateTime64(3, 'UTC'),
+    analytics_anon_id      UUID,
+    trace_id               FixedString(32),
+    surface                LowCardinality(String),
+    mode                   LowCardinality(String),
+    routed_intent          LowCardinality(String),
+    topic_key              LowCardinality(String),
+    normalized_template    String,
+    template_hash          FixedString(16),
+    tier_used              LowCardinality(String),
+    prompt_tokens          UInt32 DEFAULT 0,
+    completion_tokens      UInt32 DEFAULT 0,
+    embed_tokens           UInt32 DEFAULT 0,
+    latency_ms             UInt32 DEFAULT 0,
+    emitted_card_type      LowCardinality(String),
+    llm_fallback_triggered UInt8 DEFAULT 0,
+    slices_fetched         Array(LowCardinality(String))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(occurred_at)
+ORDER BY (topic_key, routed_intent, occurred_at)
+TTL occurred_at + INTERVAL 24 MONTH DELETE
+"""
+
+TOPIC_COLUMNS = [
+    "event_id",
+    "occurred_at",
+    "analytics_anon_id",
+    "trace_id",
+    "surface",
+    "mode",
+    "routed_intent",
+    "topic_key",
+    "normalized_template",
+    "template_hash",
+    "tier_used",
+    "prompt_tokens",
+    "completion_tokens",
+    "embed_tokens",
+    "latency_ms",
+    "emitted_card_type",
+    "llm_fallback_triggered",
+    "slices_fetched",
+]
+
+
+def _to_topic_row(envelope: EventEnvelope) -> List[Any]:
+    p = envelope.payload
+    occurred = envelope.occurred_at.astimezone(timezone.utc).replace(tzinfo=None)
+    anon_uuid = _parse_uuid(envelope.actor.analytics_anon_id, UUID(int=0))
+    slices = [str(s)[:32] for s in (p.get("slices_fetched") or [])][:12]
+    return [
+        _parse_uuid(envelope.event_id, uuid4()),
+        occurred,
+        anon_uuid,
+        _fixed(envelope.trace_id, 32),
+        str(p.get("surface") or "workspace")[:24],
+        str(p.get("mode") or "Surgical")[:24],
+        str(p.get("routed_intent") or "strategy")[:32],
+        str(p.get("topic_key") or "general_strategy")[:48],
+        str(p.get("normalized_template") or "")[:200],
+        _fixed(p.get("template_hash"), 16),
+        str(p.get("tier_used") or "tier0_zero_llm")[:32],
+        max(0, int(p.get("prompt_tokens") or 0)),
+        max(0, int(p.get("completion_tokens") or 0)),
+        max(0, int(p.get("embed_tokens") or 0)),
+        max(0, int(p.get("latency_ms") or 0)),
+        str(p.get("emitted_card_type") or "none")[:24],
+        1 if int(p.get("llm_fallback_triggered") or 0) else 0,
+        slices,
+    ]
+
+
+def _ensure_topic_table() -> None:
+    client = _get_ch_client()
+    try:
+        client.command("CREATE DATABASE IF NOT EXISTS tailored_analytics")
+        client.command(AI_TOPIC_DDL)
+    finally:
+        client.close()
+
 
 class _ClickHouseBatchWriter:
     """Async micro-batcher reducing ClickHouse insert overhead across high-rate streams."""
@@ -203,6 +288,7 @@ class _ClickHouseBatchWriter:
         self.max_batch = max_batch
         self._audit_buf: List[List[Any]] = []
         self._analytics_buf: List[List[Any]] = []
+        self._topic_buf: List[List[Any]] = []
         self._lock = asyncio.Lock()
         self._task: Optional[asyncio.Task[None]] = None
         self._stop = False
@@ -237,18 +323,32 @@ class _ClickHouseBatchWriter:
         if flush_now:
             await self.flush()
 
+    async def enqueue_topic(self, env: EventEnvelope) -> None:
+        flush_now = False
+        async with self._lock:
+            self._topic_buf.append(_to_topic_row(env))
+            flush_now = len(self._topic_buf) >= self.max_batch
+        if flush_now:
+            await self.flush()
+
     async def flush(self) -> None:
         async with self._lock:
             audit_batch = self._audit_buf[:]
             analytics_batch = self._analytics_buf[:]
+            topic_batch = self._topic_buf[:]
             self._audit_buf.clear()
             self._analytics_buf.clear()
-        if not audit_batch and not analytics_batch:
+            self._topic_buf.clear()
+        if not audit_batch and not analytics_batch and not topic_batch:
             return
-        await asyncio.to_thread(self._write_batches, audit_batch, analytics_batch)
+        await asyncio.to_thread(self._write_batches, audit_batch, analytics_batch, topic_batch)
 
     @staticmethod
-    def _write_batches(audit_batch: List[List[Any]], analytics_batch: List[List[Any]]) -> None:
+    def _write_batches(
+        audit_batch: List[List[Any]],
+        analytics_batch: List[List[Any]],
+        topic_batch: Optional[List[List[Any]]] = None,
+    ) -> None:
         client = _get_ch_client()
         try:
             if audit_batch:
@@ -258,6 +358,12 @@ class _ClickHouseBatchWriter:
                     "tailored_analytics.user_behavior_events",
                     analytics_batch,
                     column_names=ANALYTICS_COLUMNS,
+                )
+            if topic_batch:
+                client.insert(
+                    "tailored_analytics.ai_topic_logs",
+                    topic_batch,
+                    column_names=TOPIC_COLUMNS,
                 )
         finally:
             client.close()
@@ -309,8 +415,86 @@ def _query_audit_by_trace(trace_id: str) -> List[Dict[str, Any]]:
         client.close()
 
 
+def _query_ai_topics_summary(days: int = 30, limit: int = 25, paid_only: bool = False) -> Dict[str, Any]:
+    client = _get_ch_client()
+    try:
+        totals_res = client.query(
+            """
+            SELECT
+                count() AS total_turns,
+                countIf(tier_used = 'tier0_zero_llm') AS tier0_turns,
+                sum(prompt_tokens + completion_tokens + embed_tokens) AS total_tokens
+            FROM tailored_analytics.ai_topic_logs
+            WHERE occurred_at >= now() - toIntervalDay(%(days)s)
+            """,
+            parameters={"days": days},
+        )
+        total_turns, tier0_turns, total_tokens = (
+            totals_res.result_rows[0] if totals_res.result_rows else (0, 0, 0)
+        )
+        paid_clause = "AND tier_used != 'tier0_zero_llm'" if paid_only else ""
+        res = client.query(
+            f"""
+            SELECT
+                topic_key,
+                routed_intent,
+                tier_used,
+                count() AS turns,
+                uniq(analytics_anon_id) AS unique_users,
+                sum(prompt_tokens + completion_tokens + embed_tokens) AS total_tokens,
+                round(avg(prompt_tokens + completion_tokens + embed_tokens), 1) AS avg_tokens,
+                round(avg(latency_ms)) AS avg_latency_ms,
+                sum(llm_fallback_triggered) AS fallback_count,
+                topK(3)(normalized_template) AS sample_templates
+            FROM tailored_analytics.ai_topic_logs
+            WHERE occurred_at >= now() - toIntervalDay(%(days)s)
+            {paid_clause}
+            GROUP BY topic_key, routed_intent, tier_used
+            ORDER BY total_tokens DESC, turns DESC
+            LIMIT %(limit)s
+            """,
+            parameters={"days": days, "limit": limit},
+        )
+        topics: List[Dict[str, Any]] = []
+        for row in res.result_rows:
+            topic_key, routed_intent, tier_used, turns, uniq_users, tok_sum, avg_tok, avg_ms, fb_cnt, samples = row
+            opp_score = round(float(turns) * (float(avg_tok) + 1.0) / 100.0, 2) if tier_used != "tier0_zero_llm" else 0.0
+            topics.append(
+                {
+                    "topic_key": topic_key,
+                    "routed_intent": routed_intent,
+                    "tier_used": tier_used,
+                    "turns": int(turns),
+                    "unique_users": int(uniq_users),
+                    "total_tokens": int(tok_sum),
+                    "avg_tokens": float(avg_tok),
+                    "avg_latency_ms": int(avg_ms),
+                    "fallback_count": int(fb_cnt),
+                    "sample_templates": list(samples or []),
+                    "automation_opportunity_score": opp_score,
+                }
+            )
+        t_turns = int(total_turns or 0)
+        t0_turns = int(tier0_turns or 0)
+        return {
+            "window_days": days,
+            "total_turns": t_turns,
+            "tier0_turns": t0_turns,
+            "tier0_deflection_pct": round((t0_turns / t_turns) * 100.0, 1) if t_turns > 0 else 0.0,
+            "total_tokens": int(total_tokens or 0),
+            "topics": topics,
+        }
+    finally:
+        client.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        await asyncio.to_thread(_ensure_topic_table)
+    except Exception as exc:
+        logger.warning("ClickHouse ai_topic_logs DDL step skipped (%s)", exc)
+
     producer = RedpandaProducer(settings.redpanda_brokers)
     for attempt in range(1, 11):
         try:
@@ -331,6 +515,10 @@ async def lifespan(app: FastAPI):
     async def on_analytics(env: EventEnvelope) -> None:
         await writer.enqueue_analytics(env)
 
+    async def on_ai_event(env: EventEnvelope) -> None:
+        if env.event_type == "ai.turn.topic_logged":
+            await writer.enqueue_topic(env)
+
     audit_consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,
         topics=["audit.trail.v1"],
@@ -345,11 +533,20 @@ async def lifespan(app: FastAPI):
         handler=on_analytics,
         dlq_producer=producer,
     )
+    ai_topic_consumer = RedpandaConsumer(
+        brokers=settings.redpanda_brokers,
+        topics=["ai.events.v1"],
+        group_id="clickhouse-ai-topics-cg",
+        handler=on_ai_event,
+        dlq_producer=producer,
+    )
     await audit_consumer.start()
     await analytics_consumer.start()
+    await ai_topic_consumer.start()
     try:
         yield
     finally:
+        await ai_topic_consumer.stop()
         await analytics_consumer.stop()
         await audit_consumer.stop()
         await writer.stop()
@@ -437,3 +634,13 @@ async def get_audit_trace(
 ) -> Dict[str, Any]:
     rows = await asyncio.to_thread(_query_audit_by_trace, trace_id)
     return {"trace_id": trace_id, "count": len(rows), "records": rows}
+
+
+@app.get("/api/v1/admin/audit/ai-topics")
+async def get_ai_topic_analytics(
+    days: int = Query(default=30, ge=1, le=365),
+    limit: int = Query(default=25, ge=1, le=100),
+    paid_only: bool = Query(default=False),
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    return await asyncio.to_thread(_query_ai_topics_summary, days, limit, paid_only)

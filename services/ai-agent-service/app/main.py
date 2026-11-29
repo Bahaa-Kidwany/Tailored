@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Set
 from uuid import uuid4
@@ -50,6 +51,7 @@ from app.coach import (
     build_compact_behavior_summary,
     classify_turn_intent,
     generate_coach_reply,
+    normalize_prompt_for_topic_log,
     refine_proposal_text,
 )
 from app.models import (
@@ -669,6 +671,7 @@ async def _run_coach_turn_and_stream(
         return []
 
     async def sse_gen():
+        t_start = time.perf_counter()
         initial_step = f"Routing {intent_info['intent']} and checking grounded context..."
         yield f"event: thinking_step\ndata: {json.dumps({'step': initial_step})}\n\n"
 
@@ -864,6 +867,64 @@ async def _run_coach_turn_and_stream(
                 assistant_msg.action_card_json = json.dumps(ac)
                 session.add(assistant_msg)
                 action_dict = ac
+
+            latency_ms = max(0, int((time.perf_counter() - t_start) * 1000))
+            emitted_card_type = (
+                "proposal"
+                if proposal_dict
+                else "action"
+                if action_dict
+                else "navigation"
+                if reply.get("navigation_card")
+                else "resource"
+                if reply.get("resources")
+                else "audit"
+                if reply.get("audit")
+                else "none"
+            )
+            llm_fallback_triggered = (
+                1
+                if (
+                    intent_info.get("llm_tier") != "tier0_zero_llm"
+                    and getattr(llm_client, "is_configured", False)
+                    and not budget_exhausted
+                    and tier_used == "tier0_zero_llm"
+                )
+                else 0
+            )
+            known_companies: List[str] = []
+            if isinstance(job_ctx, dict) and job_ctx.get("company_name"):
+                known_companies.append(str(job_ctx["company_name"]))
+            for rj in radar_jobs or []:
+                if isinstance(rj, dict) and rj.get("company_name"):
+                    known_companies.append(str(rj["company_name"]))
+            for pi in pipeline_items or []:
+                if isinstance(pi, dict) and pi.get("company_name"):
+                    known_companies.append(str(pi["company_name"]))
+            topic_meta = normalize_prompt_for_topic_log(prompt, intent_info["intent"], known_companies)
+            _enqueue_outbox(
+                session,
+                event_type="ai.turn.topic_logged",
+                user_id=ctx.user_id,
+                anon_id=ctx.analytics_anon_id,
+                feature_key="ai.coach.topic_log",
+                payload={
+                    "surface": surface,
+                    "mode": mode,
+                    "routed_intent": intent_info["intent"],
+                    "topic_key": topic_meta["topic_key"],
+                    "normalized_template": topic_meta["normalized_template"],
+                    "template_hash": topic_meta["template_hash"],
+                    "tier_used": tier_used,
+                    "prompt_tokens": int(reply.get("prompt_tokens") or 0),
+                    "completion_tokens": completion_tokens,
+                    "embed_tokens": embed_tokens,
+                    "latency_ms": latency_ms,
+                    "emitted_card_type": emitted_card_type,
+                    "llm_fallback_triggered": llm_fallback_triggered,
+                    "slices_fetched": sorted(req_slices),
+                },
+            )
 
             session.commit()
             msg_id = assistant_msg.id

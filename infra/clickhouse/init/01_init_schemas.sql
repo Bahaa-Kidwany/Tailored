@@ -84,3 +84,29 @@ CREATE TABLE IF NOT EXISTS tailored_audit.feature_audit_logs
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(occurred_at)
 ORDER BY (feature_key, service_name, occurred_at, trace_id);
+
+CREATE TABLE IF NOT EXISTS tailored_analytics.ai_topic_logs
+(
+    event_id               UUID,
+    occurred_at            DateTime64(3, 'UTC'),
+    analytics_anon_id      UUID,
+    trace_id               FixedString(32),
+    surface                LowCardinality(String),
+    mode                   LowCardinality(String),
+    routed_intent          LowCardinality(String),
+    topic_key              LowCardinality(String),
+    normalized_template    String,
+    template_hash          FixedString(16),
+    tier_used              LowCardinality(String),
+    prompt_tokens          UInt32 DEFAULT 0,
+    completion_tokens      UInt32 DEFAULT 0,
+    embed_tokens           UInt32 DEFAULT 0,
+    latency_ms             UInt32 DEFAULT 0,
+    emitted_card_type      LowCardinality(String),
+    llm_fallback_triggered UInt8 DEFAULT 0,
+    slices_fetched         Array(LowCardinality(String))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(occurred_at)
+ORDER BY (topic_key, routed_intent, occurred_at)
+TTL occurred_at + INTERVAL 24 MONTH DELETE;

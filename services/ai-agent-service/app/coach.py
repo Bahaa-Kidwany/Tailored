@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -1405,3 +1406,80 @@ async def refine_proposal_text(
     # Neutral grammatical polish fallback without echoing arbitrary instruction text
     polished = re.sub(r"^(?:Built|Worked on)\b", "Delivered", base_line, flags=re.IGNORECASE)
     return polished, usage_meta
+
+
+def normalize_prompt_for_topic_log(
+    prompt: str,
+    intent: str,
+    known_companies: Optional[List[str]] = None,
+) -> Dict[str, str]:
+    """
+    Produces a PII-scrubbed, hashed prompt template and fine-grained topic_key
+    suitable for privacy-safe ClickHouse aggregation and future Tier-0/ML automation mining.
+    """
+    clean = re.sub(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}", " __EMAIL__ ", prompt or "")
+    clean = re.sub(r"https?://\S+|www\.\S+", " __URL__ ", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"(?<!\w)\+?\d[\d\-\s().]{6,}\d(?!\w)", " __PHONE__ ", clean)
+    for cname in sorted({str(c).strip() for c in (known_companies or []) if len(str(c).strip()) >= 2}, key=len, reverse=True):
+        clean = re.sub(rf"\b{re.escape(cname)}\b", " __COMPANY__ ", clean, flags=re.IGNORECASE)
+    clean = re.sub(
+        r"\$\s*\d[\d,]*(?:\.\d+)?(?:\s*[kmb]\b)?|\b\d[\d,]*(?:\.\d+)?(?:\s*%|\s*[kmb]\b|\s*x\b)?",
+        " __NUM__ ",
+        clean,
+        flags=re.IGNORECASE,
+    )
+    clean = clean.lower()
+    for tag in ("email", "url", "phone", "company", "num"):
+        clean = clean.replace(f"__{tag}__", f"<{tag.upper()}>")
+    clean = re.sub(r"\s+", " ", clean).strip()[:160]
+    template_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:16]
+
+    ql = (prompt or "").lower()
+    if intent == "chitchat":
+        topic_key = "chitchat"
+    elif intent == "navigate":
+        topic_key = "navigation"
+    elif intent == "radar_sweep":
+        topic_key = "radar_sweep"
+    elif intent == "job_triage":
+        topic_key = "job_triage"
+    elif intent in ("switch_persona", "list_profiles"):
+        topic_key = "persona_management"
+    elif intent == "pipeline_audit" or (
+        intent == "pipeline_action" and any(w in ql for w in ("follow", "overdue", "reminder"))
+    ):
+        topic_key = "pipeline_followup"
+    elif intent == "pipeline_action":
+        topic_key = "pipeline_stage_update"
+    elif intent in ("multi_step_workflow", "multi_step_plan"):
+        topic_key = "multi_step_workflow"
+    elif any(w in ql for w in ("salary", "compensation", "offer pay", "negotiat", "package", " tc ")):
+        topic_key = "salary_negotiation"
+    elif any(w in ql for w in ("interview", "mock question", "technical screen", "behavioral question", "prep")):
+        topic_key = "interview_prep"
+    elif any(w in ql for w in ("metric", "quantify", "percentage", "numbers", "latency", "kpi", "revenue")):
+        topic_key = "cv_quantify_metric"
+    elif intent not in ("cv_edit", "list_cvs") and any(
+        w in ql for w in ("credit", "credits", "billing", "subscription", "pricing", "pack", "upgrade")
+    ):
+        topic_key = "credit_billing_question"
+    elif any(w in ql for w in ("summary", "headline", "bio", "intro")):
+        topic_key = "cv_summary_rewrite"
+    elif any(w in ql for w in ("cover letter", "cold email", "pitch", "follow-up mail", "outreach")):
+        topic_key = "cover_letter_draft"
+    elif any(w in ql for w in ("compare", " vs ", "versus", "which role", "which job", "tradeoff")):
+        topic_key = "job_compare"
+    elif any(w in ql for w in ("gap", "missing skill", "bridge")):
+        topic_key = "skill_gap_analysis"
+    elif intent in ("list_jobs", "start_tailor"):
+        topic_key = "job_feed_search"
+    elif intent in ("cv_edit", "list_cvs"):
+        topic_key = "cv_bullet_polish"
+    else:
+        topic_key = "general_strategy"
+
+    return {
+        "topic_key": topic_key,
+        "normalized_template": clean,
+        "template_hash": template_hash,
+    }

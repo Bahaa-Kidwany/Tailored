@@ -6,12 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 import app.ambient as ambient_mod
 import app.main as app_main
 from app.coach import _get_top_memory_facts
 from app.models import AgentThreadDB, BehavioralMemoryFactDB, UserBehaviorProfileDB
+from tailored_kit import OutboxEvent
 from tailored_kit.auth.jwks_client import sign_identity_headers
 from tests.conftest import StubLlmClient
 
@@ -530,4 +531,51 @@ def test_memory_inspector_and_erasure_idor(sqlite_engine, fake_redis, monkeypatc
     assert client.delete(f"/api/v1/agent/memory/{fid}", headers=h_u1).status_code == 200
     assert client.get("/api/v1/agent/memory", headers=h_u1).json()["memory_facts"] == []
     assert client.delete("/api/v1/agent/memory?include_threads=true", headers=h_u1).status_code == 200
+
+
+def test_coach_turn_enqueues_pii_scrubbed_topic_log_outbox(sqlite_engine, fake_redis, monkeypatch):
+    monkeypatch.setattr(app_main, "engine", sqlite_engine)
+    monkeypatch.setattr(app_main, "llm_client", StubLlmClient(configured=False))
+    app_main.app.state.redis = fake_redis
+    app_main.app.state.internal_http = MockInternalHttp()
+
+    client = TestClient(app_main.app)
+    h_u1 = sign_identity_headers(
+        secret=app_main.settings.internal_hmac_secret,
+        user_id="user-topic-1",
+        session_id="sess-t1",
+        analytics_anon_id="11111111-1111-1111-1111-111111111111",
+    )
+    th = client.post(
+        "/api/v1/agent/threads",
+        headers=h_u1,
+        json={"surface": "workspace", "scope": "workspace", "title": "Topic Log Thread"},
+    )
+    assert th.status_code == 201
+    tid = th.json()["id"]
+
+    res = client.post(
+        f"/api/v1/agent/threads/{tid}/messages:stream",
+        headers=h_u1,
+        json={
+            "prompt": "Help negotiate Swvl salary email recruiter@swvl.com $5000",
+            "mode": "Surgical",
+        },
+    )
+    assert res.status_code == 200
+
+    with Session(sqlite_engine) as session:
+        ev = session.exec(
+            select(OutboxEvent).where(OutboxEvent.event_type == "ai.turn.topic_logged")
+        ).first()
+        assert ev is not None
+        assert ev.topic == "ai.events.v1"
+        payload = json.loads(ev.payload_json)
+        assert payload["topic_key"] == "salary_negotiation"
+        assert payload["routed_intent"] == "strategy"
+        assert payload["emitted_card_type"] == "navigation"
+        assert "recruiter@swvl.com" not in payload["normalized_template"]
+        assert "<EMAIL>" in payload["normalized_template"]
+        assert "<NUM>" in payload["normalized_template"]
+        assert "<COMPANY>" in payload["normalized_template"]
 
