@@ -91,6 +91,8 @@ async def test_llm_and_langfuse_unconfigured_fallback():
     llm = LlmClient(gemini_api_key="", openai_api_key="")
     assert llm.is_configured is False
     assert await llm.generate_text("sys", "user") is None
+    txt, usage = await llm.generate_text_with_usage("sys", "user", tier="full")
+    assert txt is None and usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0
     assert await llm.embed_text("Senior Python Engineer") is None
 
     lf = LangfuseClient(host="", public_key="", secret_key="")

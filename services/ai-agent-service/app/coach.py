@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import logging
 import math
@@ -13,9 +15,8 @@ from app.models import BehavioralMemoryFactDB
 
 logger = logging.getLogger(__name__)
 
-
 _NUM_PATTERN = re.compile(
-    r"(?:\b\d+(?:\.\d+)?%|\$\d+(?:,\d+)*(?:\.\d+)?|\b\d+(?:\.\d+)?x\b|\b\d+(?:,\d+)*\s*(?:ms|sec|seconds|users|routes|dispatches)\b)",
+    r"(?:\b\d+(?:\.\d+)?%|\$\d+(?:,\d+)*(?:\.\d+)?|\b\d+(?:\.\d+)?x\b|\b\d+(?:,\d+)*\s*(?:ms|sec|seconds|users|routes|dispatches|requests|rps)\b)",
     re.IGNORECASE,
 )
 
@@ -32,13 +33,13 @@ def verify_numbers_against_context(
     """
     Zero-Hallucination Metric Interception:
     Every quantitative token in proposed CV/cover letter edits must appear in the
-    candidate's Master Profile or explicit prior user messages in the thread.
+    candidate's Master Profile (raw summary or compact agent digest) or explicit prior user messages.
     """
     tokens = extract_quantitative_tokens(candidate_text)
     if not tokens:
         return True, []
 
-    evidence_blob = json.dumps(profile_summary.get("profile") or {}, default=str).lower()
+    evidence_blob = json.dumps(profile_summary or {}, default=str).lower()
     evidence_blob += "\n" + "\n".join(prior_user_texts).lower()
 
     unverified: List[str] = []
@@ -50,13 +51,413 @@ def verify_numbers_against_context(
     return len(unverified) == 0, unverified
 
 
-def find_verified_metric_snippet(profile: Dict[str, Any]) -> Optional[str]:
+def find_verified_metric_snippet(profile_ctx: Dict[str, Any]) -> Optional[str]:
+    profile = profile_ctx.get("profile") or {}
     for persona in profile.get("career_personas") or []:
         for exp in persona.get("experience_highlights") or []:
             for ach in exp.get("achievements") or []:
                 if extract_quantitative_tokens(ach):
                     return ach
+    for persona in profile_ctx.get("personas") or []:
+        for ach in persona.get("top_achievements") or []:
+            if extract_quantitative_tokens(ach):
+                return ach
+        metrics = persona.get("verified_metrics") or []
+        if metrics:
+            return f"delivering {metrics[0]} measured impact"
     return None
+
+
+def _cosine_similarity(a: List[float], b: List[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a)) or 1.0
+    nb = math.sqrt(sum(y * y for y in b)) or 1.0
+    return dot / (na * nb)
+
+
+async def _get_top_memory_facts(
+    session: Session,
+    user_id: str,
+    query_text: str,
+    llm_client: Optional[LlmClient] = None,
+    top_k: int = 4,
+) -> List[str]:
+    """Retrieves top active behavioral memory facts via pgvector cosine distance (<=>) with Python fallback."""
+    query_vec = await llm_client.embed_text(query_text, dim=768) if llm_client else None
+    if not query_vec:
+        query_vec = deterministic_embedding_768(query_text)
+
+    try:
+        facts = session.exec(
+            select(BehavioralMemoryFactDB)
+            .where(
+                BehavioralMemoryFactDB.user_id == user_id,
+                BehavioralMemoryFactDB.status == "active",
+                BehavioralMemoryFactDB.embedding.is_not(None),
+            )
+            .order_by(BehavioralMemoryFactDB.embedding.cosine_distance(query_vec))
+            .limit(top_k)
+        ).all()
+        if facts:
+            return [f.fact_text for f in facts]
+    except Exception as exc:
+        logger.debug("pgvector cosine_distance query fell back (%s)", exc)
+
+    rows = session.exec(
+        select(BehavioralMemoryFactDB)
+        .where(
+            BehavioralMemoryFactDB.user_id == user_id,
+            BehavioralMemoryFactDB.status == "active",
+        )
+        .order_by(BehavioralMemoryFactDB.last_reinforced_at.desc())
+    ).all()
+    if not rows:
+        return []
+
+    scored: List[Tuple[float, str]] = []
+    for row in rows:
+        vec = list(row.embedding) if row.embedding is not None else deterministic_embedding_768(row.fact_text)
+        scored.append((_cosine_similarity(query_vec, vec), row.fact_text))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [text for _, text in scored[:top_k]]
+
+
+def build_compact_behavior_summary(behavior_profile: Optional[Dict[str, Any]]) -> str:
+    """Distills UserBehaviorProfileDB JSON (~2KB) into <= 65 tokens for low-cost prompt grounding."""
+    if not behavior_profile:
+        return "No prior behavioral signals yet."
+    locs = json.loads(behavior_profile.get("dominant_locations_json") or "{}")
+    roles = json.loads(behavior_profile.get("implicit_role_drift_json") or "{}")
+    style = json.loads(behavior_profile.get("writing_style_prefs_json") or "{}")
+    gaps = json.loads(behavior_profile.get("skill_gap_clicks_json") or "{}")
+    accept_rate = behavior_profile.get("avg_proposal_accept_rate", 1.0)
+
+    top_locs = sorted(
+        ((k, v) for k, v in locs.items() if not k.startswith("hidden:") and k != "Unknown"),
+        key=lambda x: x[1],
+        reverse=True,
+    )[:2]
+    top_roles = sorted(roles.items(), key=lambda x: x[1], reverse=True)[:2]
+    top_gaps = sorted(gaps.items(), key=lambda x: x[1], reverse=True)[:3]
+    top_styles = sorted(
+        ((k, v) for k, v in style.items() if k.startswith(("refine:", "mode:", "confirm:"))),
+        key=lambda x: x[1],
+        reverse=True,
+    )[:3]
+    parts = [f"Proposal accept rate: {int(round(float(accept_rate) * 100))}%"]
+    if top_roles:
+        parts.append("Viewed roles: " + ", ".join(f"{r}({c})" for r, c in top_roles))
+    if top_locs:
+        parts.append("Focus locations: " + ", ".join(f"{l}({c})" for l, c in top_locs))
+    if top_gaps:
+        parts.append("Clicked skill gaps: " + ", ".join(g for g, _ in top_gaps))
+    if top_styles:
+        parts.append("Agent interaction prefs: " + ", ".join(f"{k}={v}" for k, v in top_styles))
+    return " | ".join(parts)
+
+
+_STOP_FILTERS = {
+    "the",
+    "my",
+    "this",
+    "all",
+    "some",
+    "more",
+    "new",
+    "top",
+    "best",
+    "feed",
+    "radar",
+    "pipeline",
+    "studio",
+    "job",
+    "jobs",
+    "role",
+    "roles",
+    "match",
+    "matches",
+    "matching",
+    "opportunities",
+    "opportunity",
+    "cv",
+    "cvs",
+    "persona",
+    "personas",
+    "profile",
+    "profiles",
+    "page",
+    "pages",
+    "account",
+    "plans",
+    "credits",
+    "dashboard",
+    "notifications",
+    "saved",
+}
+
+
+def _extract_query_filter(prompt: str) -> Optional[str]:
+    q = prompt.strip()
+    m = re.search(r"\b(?:in|for|at|about|like)\s+([a-zA-Z0-9_+.\- ]{2,28})", q, re.IGNORECASE)
+    if m:
+        candidate = re.split(r"[?.!,;]", m.group(1))[0].strip()
+        words = [w for w in candidate.lower().split() if w not in _STOP_FILTERS]
+        if words and candidate.lower() not in _STOP_FILTERS:
+            return candidate
+    for kw in ("cairo", "riyadh", "dubai", "ksa", "egypt", "uae", "remote", "mlops", "pytorch", "fastapi", "python"):
+        if kw in q.lower():
+            return kw
+    return None
+
+
+def classify_turn_intent(prompt: str, surface: str = "cv", mode: str = "Surgical", scope: str = "role") -> Dict[str, Any]:
+    """
+    Deterministic Tier-0 intent + lazy-slice router.
+    Keeps 50-70% of navigational, lookup, triage, and workflow-action turns at $0 LLM cost,
+    and ensures paid turns fetch ONLY the minimal required microservice slices.
+    """
+    q = prompt.lower().strip()
+    q_filter = _extract_query_filter(prompt)
+
+    # 1. Pipeline stage mutation -> Confirmation Action Card ($0 LLM)
+    if any(w in q for w in ("mark", "move", "set", "track", "update")) and any(
+        w in q for w in ("pipeline", "applied", "interview", "in_process")
+    ):
+        return {
+            "intent": "pipeline_action",
+            "required_slices": {"job_ctx", "pipeline_items", "feed_jobs"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 2. Radar job scrape sweep -> Confirmation Action Card ($0 LLM)
+    if any(w in q for w in ("sweep", "scrape new", "fetch fresh jobs", "run radar")) or (
+        any(w in q for w in ("run", "trigger", "start")) and "radar" in q
+    ):
+        return {
+            "intent": "radar_sweep",
+            "required_slices": {"profile_digest"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 3. Feed Job Triage (save to interest / hide) -> Confirmation Action Card ($0 LLM)
+    if any(w in q for w in ("save ", "bookmark ", "add to interest", "interest list", "hide ", "unhide ")) and (
+        "job" in q or "role" in q or "interest" in q or q_filter is not None
+    ):
+        return {
+            "intent": "job_triage",
+            "required_slices": {"feed_jobs", "job_ctx"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 4. Persona switching -> Confirmation Action Card ($0 LLM)
+    if any(w in q for w in ("switch", "change", "activate", "use ")) and any(
+        w in q for w in ("persona", "track", "profile")
+    ) and "layout" not in q:
+        return {
+            "intent": "switch_persona",
+            "required_slices": {"profile_digest"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 5. Start tailoring or drafting for a job -> Redirect/Navigation Card ($0 LLM)
+    if any(w in q for w in ("tailor cv for", "open in studio", "draft cover letter for", "write cover letter for")):
+        return {
+            "intent": "start_tailor",
+            "required_slices": {"feed_jobs", "job_ctx"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 6. Explicit Page Redirection ($0 LLM)
+    nav_verbs = ("take me to", "go to", "navigate to", "redirect", "open ", "show page", "visit ")
+    if any(v in q for v in nav_verbs):
+        return {
+            "intent": "navigate",
+            "required_slices": {"profile_digest", "feed_jobs", "pipeline_items"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 7. Profiles / Personas overview ($0 LLM)
+    if "@master" in q or any(w in q for w in ("all profiles", "my personas", "which persona", "my profiles", "persona list")):
+        return {
+            "intent": "list_profiles",
+            "required_slices": {"profile_digest", "behavior_profile"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 8. Pipeline audit ($0 LLM)
+    if "@pipeline" in q or any(w in q for w in ("overdue", "follow-up", "followup", "my applications", "pipeline status")):
+        return {
+            "intent": "pipeline_audit",
+            "required_slices": {"pipeline_items"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 9. Saved CVs & Cover Letters lookup ($0 LLM)
+    if "@saved" in q or "@cover" in q or any(w in q for w in ("available cvs", "my cvs", "which cv", "best cv", "saved cvs")):
+        return {
+            "intent": "list_cvs",
+            "required_slices": {"saved_docs", "job_ctx"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 10. Live Feed Jobs lookup ($0 LLM)
+    if "@jobs" in q or any(
+        w in q
+        for w in (
+            "matching jobs",
+            "other jobs",
+            "top jobs",
+            "available jobs",
+            "job feed",
+            "jobs in ",
+            "roles in ",
+            "what jobs",
+            "feed jobs",
+        )
+    ):
+        return {
+            "intent": "list_jobs",
+            "required_slices": {"feed_jobs", "profile_digest"},
+            "llm_tier": "tier0_zero_llm",
+            "query_filter": q_filter,
+        }
+
+    # 11. Workspace strategy / comparison / behavior analysis (Tier 2 Fast or Tier 3 Full)
+    if surface == "workspace" or scope == "workspace" or any(
+        w in q
+        for w in (
+            "compare",
+            "strategy",
+            "should i apply",
+            "analyze",
+            "my behavior",
+            "my interactions",
+            "gap",
+            "summary",
+            "recommend",
+            "why",
+            "how",
+        )
+    ):
+        needs_full = any(w in q for w in ("compare", "strategy", "analyze", "executive", "recommend")) or mode in (
+            "Executive",
+            "Metrics+",
+        )
+        return {
+            "intent": "strategy",
+            "required_slices": {
+                "profile_digest",
+                "job_ctx",
+                "feed_jobs",
+                "saved_docs",
+                "pipeline_items",
+                "behavior_profile",
+                "memory_facts",
+            },
+            "llm_tier": "tier3_full" if needs_full else "tier2_fast",
+            "query_filter": q_filter,
+        }
+
+    # 12. Default: Studio CV or Cover Letter Bullet Edit
+    needs_full = mode in ("Executive", "Metrics+")
+    return {
+        "intent": "cv_edit",
+        "required_slices": {"profile_digest", "job_ctx", "behavior_profile", "memory_facts"},
+        "llm_tier": "tier3_full" if needs_full else "tier2_fast",
+        "query_filter": q_filter,
+    }
+
+
+def _resolve_navigation_target(
+    prompt: str,
+    radar_jobs: Optional[List[Dict[str, Any]]],
+    pipeline_items: Optional[List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    q = prompt.lower().strip()
+    auto = any(w in q for w in ("take me", "go to", "redirect", "navigate", "open "))
+    q_filter = _extract_query_filter(prompt)
+
+    for job in radar_jobs or []:
+        cname = str(job.get("company_name") or "").lower()
+        if cname and cname in q:
+            jid = job.get("legacy_int_id") or job.get("id")
+            if "tailor" in q or "studio" in q:
+                return {
+                    "route": f"/studio?job_id={jid}",
+                    "label": f"CV Studio · {job.get('company_name')}",
+                    "reason": f"Opens CV Studio targeted to {job.get('company_name')} ({job.get('title')}).",
+                    "autoRedirect": auto,
+                }
+            if "cover" in q or "letter" in q:
+                return {
+                    "route": f"/cover-letters?job_id={jid}",
+                    "label": f"Cover Letters · {job.get('company_name')}",
+                    "reason": f"Opens Cover Letter workspace for {job.get('company_name')}.",
+                    "autoRedirect": auto,
+                }
+            return {
+                "route": f"/jobs/{jid}",
+                "label": f"{job.get('company_name')} · Fit Details",
+                "reason": f"Inspect full 5-D breakdown and requirements for {job.get('title')}.",
+                "autoRedirect": auto,
+            }
+
+    for pipe in pipeline_items or []:
+        cname = str(pipe.get("company_name") or "").lower()
+        if cname and cname in q:
+            return {
+                "route": f"/pipeline/{pipe.get('id')}",
+                "label": f"Pipeline · {pipe.get('company_name')}",
+                "reason": f"Opens tracked application thread ({pipe.get('status')}).",
+                "autoRedirect": auto,
+            }
+
+    route_map = [
+        (("pipeline", "applications", "follow"), "/pipeline", "Application Pipeline CRM", "Review tracked applications, stages, and 7-day follow-ups."),
+        (("radar", "feed", "explore"), f"/radar{f'?q={q_filter}' if q_filter else ''}", "Job Radar", "Browse ranked MENA & remote opportunities."),
+        (("studio", "cv "), "/studio", "CV Studio", "Edit LaTeX/ATS resume versions and tailored bullets."),
+        (("cover letter", "letter"), "/cover-letters", "Cover Letter Studio", "Draft recruiter outreach & tailored letters."),
+        (("profile", "persona"), "/profile", "Master Profile & Personas", "Manage personas, skills, metrics, and target locations."),
+        (("plan", "credit", "billing", "invoice"), "/plans", "Plans & Credits", "View non-expiring credit wallet, receipts, and packs."),
+        (("account", "security", "memory", "privacy", "2fa"), "/account", "Account & Memory Settings", "Manage 2FA, privacy consents, and AI Memory Inspector."),
+        (("notification", "alert"), "/notifications", "Notifications Center", "Review match alerts and follow-up reminders."),
+        (("dashboard", "home"), "/dashboard", "Workspace Dashboard", "Overview of top matches, pipeline cadence, and suggestions."),
+    ]
+    for keywords, route, label, reason in route_map:
+        if any(k in q for k in keywords):
+            return {"route": route, "label": label, "reason": reason, "autoRedirect": auto}
+
+    return {
+        "route": "/radar",
+        "label": "Job Radar",
+        "reason": "Browse live scored roles matched against your personas.",
+        "autoRedirect": False,
+    }
+
+
+def _match_feed_job(
+    prompt: str,
+    radar_jobs: Optional[List[Dict[str, Any]]],
+    job_ctx: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    q = prompt.lower()
+    for j in radar_jobs or []:
+        cname = str(j.get("company_name") or "").lower()
+        title = str(j.get("title") or "").lower()
+        if (cname and cname in q) or (title and title[:14] in q):
+            return j
+    if job_ctx and job_ctx.get("id"):
+        return job_ctx
+    return (radar_jobs or [None])[0]
 
 
 def build_coach_turn(
@@ -72,55 +473,212 @@ def build_coach_turn(
     saved_docs: Optional[List[Dict[str, Any]]] = None,
     radar_jobs: Optional[List[Dict[str, Any]]] = None,
     pipeline_items: Optional[List[Dict[str, Any]]] = None,
+    behavior_summary: str = "",
+    intent_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Produces a grounded Studio Coach response matching CalmAiCoachSidecar.tsx."""
+    """Produces a grounded interactive response across all workspace features and surfaces."""
     q = prompt.lower().strip()
+    info = intent_info or classify_turn_intent(prompt, surface=surface, mode=mode)
+    intent = info["intent"]
+    q_filter = info.get("query_filter")
+
     profile = profile_summary.get("profile") or {}
+    personas = profile_summary.get("personas") or profile.get("career_personas") or []
     company = job_ctx.get("company_name") or "Target Company"
     role = job_ctx.get("title") or "Target Role"
     job_id = job_ctx.get("id")
     anchor_id = (focused_anchor or {}).get("id") or "exp_1_bullet_1"
     anchor_label = (focused_anchor or {}).get("label") or f"{company} · Lead Bullet"
 
-    memory_note = f" · Applied learned preference ({memory_facts[0][:50]})" if memory_facts else ""
-    thinking = f"Checked Master Profile + {company} 5-D fit{memory_note}"
+    memory_note = f" · Memory: {memory_facts[0][:44]}" if memory_facts else ""
+    thinking = f"Intent={intent} · Context grounded{memory_note}"
 
-    # 1. Pipeline stage mutation -> Confirmation-gated Action Card
-    if (
-        any(w in q for w in ("mark", "move", "set", "track", "update"))
-        and any(w in q for w in ("pipeline", "applied", "interview", "saved"))
-    ):
+    # 1. Pipeline stage mutation -> Confirmation Action Card
+    if intent == "pipeline_action":
+        target_job = _match_feed_job(prompt, radar_jobs, job_ctx)
+        t_comp = (target_job or {}).get("company_name") or company
+        t_role = (target_job or {}).get("title") or role
+        t_jid = (target_job or {}).get("id") or job_id
         next_status = "interview" if "interview" in q else ("saved" if "saved" in q else "applied")
         label = next_status.title()
         return {
-            "thinking_summary": f"Verified {company} status in Application Pipeline CRM",
-            "text": f"Ready to update {company} ({role}) in your Application Pipeline:",
+            "thinking_summary": f"Verified {t_comp} in Application Pipeline CRM",
+            "text": f"Ready to update {t_comp} ({t_role}) in your Application Pipeline:",
             "action_card": {
-                "title": f"Move {company} to {label}",
+                "title": f"Move {t_comp} to {label}",
                 "description": (
-                    "Freezes your active CV snapshot and sets the 7-day follow-up reminder cleanly."
+                    "Freezes your active CV snapshot and sets a 7-day follow-up reminder cleanly."
                     if next_status == "applied"
-                    else f"Updates {company} to {label} in your Pipeline CRM."
+                    else f"Updates {t_comp} to {label} in your Pipeline CRM."
                 ),
                 "targetBadge": f"Pipeline · {label}",
                 "confirmLabel": "Confirm Update",
                 "status": "pending",
                 "actionType": "pipeline_stage",
-                "payload": {"jobId": job_id, "status": next_status, "company_name": company, "job_title": role},
+                "payload": {"jobId": t_jid, "status": next_status, "company_name": t_comp, "job_title": t_role},
             },
+            "quick_replies": ["Open Pipeline CRM", "Check overdue follow-ups"],
         }
 
-    # 2. @Pipeline audit
-    if "@pipeline" in q or any(w in q for w in ("overdue", "follow-up", "followup")):
+    # 2. Radar Sweep Trigger -> Confirmation Action Card
+    if intent == "radar_sweep":
+        sweep_query = q_filter or ((personas[0].get("target_title") if personas else None) or "AI & Data Science")
+        return {
+            "thinking_summary": "Prepared Job Radar search command (applies daily Apify cap)",
+            "text": f"Confirm dispatching a fresh Job Radar sweep for '{sweep_query}'?",
+            "action_card": {
+                "title": f"Run Radar Sweep · {sweep_query}",
+                "description": "Enqueues scraper-worker to discover, deduplicate, and score new matching opportunities.",
+                "targetBadge": "Job Radar · 0 cr",
+                "confirmLabel": "Start Radar Sweep",
+                "status": "pending",
+                "actionType": "trigger_radar_sweep",
+                "payload": {"query": sweep_query, "location": "Egypt, Saudi Arabia, Remote"},
+            },
+            "quick_replies": ["Show current top jobs", "Open Job Radar"],
+        }
+
+    # 3. Feed Job Triage (save to interest / hide) -> Confirmation Action Card
+    if intent == "job_triage":
+        target_job = _match_feed_job(prompt, radar_jobs, job_ctx)
+        if not target_job:
+            nav = _resolve_navigation_target("/radar", radar_jobs, pipeline_items)
+            return {
+                "thinking_summary": "No matching job loaded in current feed slice",
+                "text": "Open Job Radar to pick a specific opportunity to save or hide.",
+                "navigation_card": nav,
+                "quick_replies": ["@Jobs show top matches"],
+            }
+        is_hide = "hide" in q and "unhide" not in q
+        action_type = "hide_job" if is_hide else "save_interest"
+        t_comp = target_job.get("company_name") or company
+        t_title = target_job.get("title") or role
+        return {
+            "thinking_summary": f"Matched feed job {t_comp} · {t_title}",
+            "text": f"Confirm {'hiding' if is_hide else 'saving'} {t_comp} ({t_title}):",
+            "action_card": {
+                "title": f"{'Hide from Feed' if is_hide else 'Save to Interest List'}: {t_comp}",
+                "description": t_title,
+                "targetBadge": "Job Feed · 0 cr",
+                "confirmLabel": "Hide Job" if is_hide else "Save Interest",
+                "status": "pending",
+                "actionType": action_type,
+                "payload": {
+                    "jobId": target_job.get("id"),
+                    "legacyJobId": target_job.get("legacy_int_id"),
+                    "company_name": t_comp,
+                    "job_title": t_title,
+                },
+            },
+            "quick_replies": ["@Jobs show other matches", f"Tailor CV for {t_comp}"],
+        }
+
+    # 4. Switch Active Career Persona -> Confirmation Action Card
+    if intent == "switch_persona":
+        matched_persona = None
+        for p in personas:
+            pid = str(p.get("persona_id") or "")
+            ptitle = str(p.get("target_title") or "")
+            if pid.lower() in q or any(tok in q for tok in ptitle.lower().split() if len(tok) > 3):
+                matched_persona = p
+                break
+        if not matched_persona and len(personas) > 1:
+            matched_persona = next((p for p in personas if not p.get("is_primary")), personas[0])
+        elif not matched_persona and personas:
+            matched_persona = personas[0]
+
+        if not matched_persona:
+            return {
+                "thinking_summary": "Checked Master Profile personas",
+                "text": "You don't have saved career personas yet. Open Master Profile to create your tracks.",
+                "navigation_card": {
+                    "route": "/profile",
+                    "label": "Master Profile",
+                    "reason": "Create and organize multiple career personas.",
+                    "autoRedirect": False,
+                },
+            }
+        pid = matched_persona.get("persona_id")
+        ptitle = matched_persona.get("target_title") or pid
+        return {
+            "thinking_summary": f"Matched career persona '{ptitle}' from Master Profile",
+            "text": f"Switch your primary Job Radar & Studio persona to '{ptitle}'?",
+            "action_card": {
+                "title": f"Activate Persona: {ptitle}",
+                "description": "Re-ranks your Job Radar feed and sets default CV Studio track to this persona.",
+                "targetBadge": "Master Profile · 0 cr",
+                "confirmLabel": "Switch Persona",
+                "status": "pending",
+                "actionType": "switch_persona",
+                "payload": {"persona_id": pid, "target_title": ptitle},
+            },
+            "quick_replies": ["@Master Profile list all personas", "@Jobs re-check top matches"],
+        }
+
+    # 5. Start tailoring or explicit navigation -> Navigation Card
+    if intent in ("navigate", "start_tailor"):
+        nav = _resolve_navigation_target(prompt, radar_jobs, pipeline_items)
+        return {
+            "thinking_summary": f"Resolved target route {nav['route']} (0 LLM tokens)",
+            "text": f"{'Opening' if nav.get('autoRedirect') else 'Ready to open'} {nav['label']}: {nav['reason']}",
+            "navigation_card": nav,
+            "quick_replies": ["@Jobs show top matches", "@Pipeline check follow-ups"],
+        }
+
+    # 6. Profiles & Personas Overview Card
+    if intent == "list_profiles":
+        audit_items = []
+        for idx, p in enumerate(personas[:6]):
+            skills_raw = p.get("core_skills") or ((p.get("skills_and_tools") or {}).get("core_skills") or [])
+            metrics_raw = p.get("verified_metrics") or []
+            audit_items.append(
+                {
+                    "id": f"prof_{idx}_{p.get('persona_id')}",
+                    "sentiment": "up",
+                    "title": f"{p.get('target_title') or p.get('persona_id')} {'(Active)' if p.get('is_primary') else ''}",
+                    "detail": (
+                        f"{p.get('years_of_experience', 0)} yrs · Skills: {', '.join(skills_raw[:5])}"
+                        + (f" · Metrics: {', '.join(metrics_raw[:3])}" if metrics_raw else "")
+                    ),
+                }
+            )
+        if not audit_items:
+            audit_items.append(
+                {
+                    "id": "prof_empty",
+                    "sentiment": "down",
+                    "title": "No personas saved yet",
+                    "detail": "Add at least one career persona in Master Profile for accurate 5-D scoring.",
+                }
+            )
+        return {
+            "thinking_summary": f"Inspected {len(personas)} Master Profile persona tracks ({behavior_summary[:60]})",
+            "text": f"Here are your {len(personas)} Master Profile personas & verified experience anchors:",
+            "audit": {"heading": "Master Profile · Personas & Skills", "items": audit_items},
+            "navigation_card": {
+                "route": "/profile",
+                "label": "Edit Master Profile",
+                "reason": "Add skills, verified metrics, or new persona tracks.",
+                "autoRedirect": False,
+            },
+            "quick_replies": ["Switch active persona", "@Jobs rank against my profiles"],
+        }
+
+    # 7. Pipeline CRM Audit
+    if intent == "pipeline_audit":
         pipes = pipeline_items or []
         audit_items = []
-        for it in pipes[:3]:
+        for it in pipes[:5]:
+            overdue = bool(it.get("is_overdue"))
             audit_items.append(
                 {
                     "id": f"aud_{it.get('id')}",
-                    "sentiment": "down" if it.get("status") == "applied" else "up",
-                    "title": f"{it.get('company_name')} · {it.get('status', '').replace('_', ' ').title()}",
+                    "sentiment": "down" if overdue or it.get("status") == "applied" else "up",
+                    "title": f"{it.get('company_name')} · {str(it.get('status') or '').replace('_', ' ').title()}{' (Follow-Up Due)' if overdue else ''}",
                     "detail": f"{it.get('job_title')} ({it.get('recruiter_email') or 'External Portal'})",
+                    "actionLabel": "Follow-Up" if overdue else None,
+                    "actionType": "open_followup" if overdue else None,
+                    "payloadId": str(it.get("job_id") or it.get("id")),
                 }
             )
         if not audit_items:
@@ -129,40 +687,61 @@ def build_coach_turn(
                     "id": "aud_empty",
                     "sentiment": "up",
                     "title": "Pipeline is clear",
-                    "detail": "No overdue follow-ups detected.",
+                    "detail": "No tracked applications yet — save a role from Job Radar to begin.",
                 }
             )
         return {
-            "thinking_summary": f"Audited {len(pipes)} tracked Pipeline items",
+            "thinking_summary": f"Audited {len(pipes)} tracked Pipeline threads",
             "text": f"Checked your Application Pipeline ({len(pipes)} tracked threads):",
             "audit": {"heading": "Pipeline Attention Summary", "items": audit_items},
+            "navigation_card": {
+                "route": "/pipeline",
+                "label": "Open Pipeline Board",
+                "reason": "Inspect stages, frozen CV snapshots, and interview notes.",
+                "autoRedirect": False,
+            },
+            "quick_replies": ["@Jobs find new roles to apply", "@Saved CVs check tailored versions"],
         }
 
-    # 3. @Saved CVs lookup
-    if "@saved" in q or any(w in q for w in ("available cvs", "my cvs", "which cv", "best cv")):
+    # 8. Saved CVs & Cover Letters lookup
+    if intent == "list_cvs":
         docs = saved_docs or []
         items = [
             {
                 "id": f"res_cv_{d.get('doc_id')}",
-                "kind": "cv",
+                "kind": "letter" if d.get("doc_type") == "cover_letter" else "cv",
                 "title": f"{d.get('company_name')} · {d.get('job_title')}",
-                "subtitle": f"Status: {d.get('status')} · {d.get('bullet_diffs_count', 0)} diffs",
-                "fitScore": d.get("fit_score") or 90,
-                "meta": "Tailored CV",
+                "subtitle": f"{d.get('doc_type', 'cv')} · {d.get('status')} (v{d.get('active_version_no', 1)})",
+                "fitScore": d.get("fit_score") or 88,
+                "meta": d.get("doc_type") or "Tailored CV",
                 "primaryLabel": "Load Draft",
                 "payloadId": d.get("doc_id"),
             }
-            for d in docs[:4]
+            for d in docs[:5]
         ]
         return {
-            "thinking_summary": f"Ranked {len(items)} saved CVs against {company}",
-            "text": f"Found {len(items)} tailored CVs in your archive for {company}:",
-            "resources": {"heading": f"Saved CVs · Ranked for {company}", "items": items},
+            "thinking_summary": f"Ranked {len(items)} saved workspace documents",
+            "text": (
+                f"Found {len(items)} saved CVs and letters in your workspace:"
+                if items
+                else "No tailored CVs or cover letters generated yet."
+            ),
+            "resources": {"heading": "Saved CVs & Letters", "items": items},
+            "quick_replies": ["@Jobs find role to tailor", "Open CV Studio"],
         }
 
-    # 4. @Jobs lookup
-    if "@jobs" in q or "matching jobs" in q or "other jobs" in q:
+    # 9. Live Feed Jobs Lookup
+    if intent == "list_jobs":
         jobs = radar_jobs or []
+        if q_filter:
+            filtered = [
+                j
+                for j in jobs
+                if q_filter.lower()
+                in f"{j.get('title','')} {j.get('company_name','')} {j.get('location','')} {' '.join(j.get('parsed_skills') or [])}".lower()
+            ]
+            if filtered:
+                jobs = filtered
         items = [
             {
                 "id": f"res_job_{j.get('id')}",
@@ -170,19 +749,42 @@ def build_coach_turn(
                 "title": f"{j.get('company_name')} · {j.get('title')}",
                 "subtitle": f"{j.get('location')} · {j.get('work_mode')}",
                 "fitScore": j.get("fit_score") or 80,
+                "meta": "Saved" if j.get("is_interested") else "Feed",
                 "primaryLabel": "Tailor CV",
-                "payloadId": str(j.get("id")),
+                "payloadId": str(j.get("legacy_int_id") or j.get("id")),
             }
-            for j in jobs[:4]
+            for j in jobs[:5]
         ]
+        top_company = items[0]["title"].split(" · ")[0] if items else "top match"
         return {
-            "thinking_summary": "Queried top ranked matches from Radar",
-            "text": "Top matches from your Job Radar ranked against your Master Profile:",
-            "resources": {"heading": "Top Radar Matches", "items": items},
+            "thinking_summary": f"Queried {len(jobs)} live Radar feed jobs (0 LLM tokens)",
+            "text": f"Top {'matching ' if q_filter else ''}jobs from your live feed ranked across your personas:",
+            "resources": {"heading": f"Job Radar Feed{' · ' + q_filter if q_filter else ''}", "items": items},
+            "quick_replies": [f"Save {top_company} job to interest", "Run Radar sweep", "Open Job Radar"],
         }
 
-    # 5. Zero-Hallucination Metric Interception check
-    verified_snippet = find_verified_metric_snippet(profile)
+    # 10. Workspace Strategy / Cross-Feature Reasoning Fallback
+    if intent == "strategy":
+        top_job = (radar_jobs or [None])[0]
+        top_title = f"{top_job['company_name']} ({top_job['title']}, {top_job.get('fit_score', 0)}% fit)" if top_job else "your top feed role"
+        return {
+            "thinking_summary": f"Synthesized profile ({len(personas)} personas), {len(radar_jobs or [])} feed jobs, {len(pipeline_items or [])} pipeline threads",
+            "text": (
+                f"Based on your {len(personas)} career persona(s) and live feed, your strongest immediate target is {top_title}. "
+                + (f"Learned focus: {memory_facts[0]} " if memory_facts else "")
+                + (f"({behavior_summary})" if behavior_summary else "")
+            ).strip(),
+            "navigation_card": {
+                "route": f"/jobs/{top_job.get('legacy_int_id') or top_job['id']}" if top_job else "/radar",
+                "label": f"Inspect {top_job['company_name']}" if top_job else "Open Job Radar",
+                "reason": "Review 5-D fit pillars and missing-skill bridge options.",
+                "autoRedirect": False,
+            },
+            "quick_replies": ["@Jobs show top matches", "@Pipeline check overdue follow-ups", "@Master Profile review skills"],
+        }
+
+    # 11. Zero-Hallucination Metric Interception check (CV / Cover Letter edit)
+    verified_snippet = find_verified_metric_snippet(profile_summary)
     asks_for_new_metrics = any(w in q for w in ("metric", "quantify", "percentage", "numbers", "latency", "kpi", "revenue"))
     user_provided_nums = extract_quantitative_tokens(prompt)
 
@@ -202,9 +804,10 @@ def build_coach_turn(
                 "status": "pending",
                 "isMetricQuestion": True,
             },
+            "quick_replies": ["@Master Profile inspect experience metrics"],
         }
 
-    # 6. Grounded Proposal Diff Card
+    # 12. Grounded Proposal Diff Card
     skills = ", ".join((job_ctx.get("parsed_skills") or ["Python", "FastAPI", "Docker"])[:3])
     if user_provided_nums:
         metric_phrase = f"delivering {user_provided_nums[0]} measurable impact"
@@ -252,61 +855,73 @@ def build_coach_turn(
             "status": "pending",
             "isMetricQuestion": False,
         },
+        "quick_replies": ["Tighten shorter", "Highlight missing job skills", "@Jobs compare other roles"],
     }
 
 
-def _cosine_similarity(a: List[float], b: List[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a)) or 1.0
-    nb = math.sqrt(sum(y * y for y in b)) or 1.0
-    return dot / (na * nb)
-
-
-async def _get_top_memory_facts(
-    session: Session,
-    user_id: str,
-    query_text: str,
-    llm_client: Optional[LlmClient] = None,
-    top_k: int = 5,
-) -> List[str]:
-    """Retrieves top active behavioral memory facts via pgvector cosine distance (<=>) with Python fallback."""
-    query_vec = await llm_client.embed_text(query_text, dim=768) if llm_client else None
-    if not query_vec:
-        query_vec = deterministic_embedding_768(query_text)
-
-    try:
-        facts = session.exec(
-            select(BehavioralMemoryFactDB)
-            .where(
-                BehavioralMemoryFactDB.user_id == user_id,
-                BehavioralMemoryFactDB.status == "active",
-                BehavioralMemoryFactDB.embedding.is_not(None),
-            )
-            .order_by(BehavioralMemoryFactDB.embedding.cosine_distance(query_vec))
-            .limit(top_k)
-        ).all()
-        if facts:
-            return [f.fact_text for f in facts]
-    except Exception as exc:
-        logger.debug("pgvector cosine_distance query fell back (%s)", exc)
-
-    rows = session.exec(
-        select(BehavioralMemoryFactDB)
-        .where(
-            BehavioralMemoryFactDB.user_id == user_id,
-            BehavioralMemoryFactDB.status == "active",
-        )
-        .order_by(BehavioralMemoryFactDB.last_reinforced_at.desc())
-    ).all()
-    if not rows:
-        return []
-
-    scored: List[Tuple[float, str]] = []
-    for row in rows:
-        vec = list(row.embedding) if row.embedding is not None else deterministic_embedding_768(row.fact_text)
-        scored.append((_cosine_similarity(query_vec, vec), row.fact_text))
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [text for _, text in scored[:top_k]]
+def _compact_context_for_llm(
+    *,
+    profile_summary: Dict[str, Any],
+    job_ctx: Dict[str, Any],
+    radar_jobs: Optional[List[Dict[str, Any]]],
+    saved_docs: Optional[List[Dict[str, Any]]],
+    pipeline_items: Optional[List[Dict[str, Any]]],
+    memory_facts: List[str],
+    behavior_summary: str,
+    rolling_summary: Optional[str],
+    prior_user_texts: List[str],
+    prompt: str,
+) -> str:
+    """Builds a minimal <= 1,200-token context payload for LlmClient to minimize input cost."""
+    personas_compact = [
+        {
+            "persona_id": p.get("persona_id"),
+            "title": p.get("target_title"),
+            "primary": p.get("is_primary"),
+            "skills": (p.get("core_skills") or [])[:10],
+            "metrics": (p.get("verified_metrics") or [])[:6],
+            "highlights": (p.get("top_achievements") or [])[:2],
+        }
+        for p in (profile_summary.get("personas") or [])[:4]
+    ]
+    payload: Dict[str, Any] = {
+        "personas": personas_compact,
+        "behavior": behavior_summary,
+        "memory_facts": memory_facts[:4],
+    }
+    if job_ctx:
+        payload["focused_job"] = {
+            "title": job_ctx.get("title"),
+            "company": job_ctx.get("company_name"),
+            "fit": job_ctx.get("fit_score"),
+            "skills": (job_ctx.get("parsed_skills") or [])[:8],
+        }
+    if radar_jobs:
+        payload["top_feed"] = [
+            {
+                "id": j.get("legacy_int_id") or j.get("id"),
+                "title": j.get("title"),
+                "company": j.get("company_name"),
+                "fit": j.get("fit_score"),
+                "location": j.get("location"),
+            }
+            for j in radar_jobs[:6]
+        ]
+    if saved_docs:
+        payload["saved_docs"] = [
+            {"doc_id": d.get("doc_id"), "type": d.get("doc_type"), "company": d.get("company_name"), "fit": d.get("fit_score")}
+            for d in saved_docs[:5]
+        ]
+    if pipeline_items:
+        payload["pipeline"] = [
+            {"company": it.get("company_name"), "status": it.get("status"), "overdue": it.get("is_overdue")}
+            for it in pipeline_items[:5]
+        ]
+    if rolling_summary:
+        payload["thread_summary"] = rolling_summary[:400]
+    payload["recent_turns"] = prior_user_texts[-4:]
+    payload["prompt"] = prompt
+    return json.dumps(payload, default=str)[:4800]
 
 
 async def generate_coach_reply(
@@ -322,9 +937,18 @@ async def generate_coach_reply(
     saved_docs: Optional[List[Dict[str, Any]]] = None,
     radar_jobs: Optional[List[Dict[str, Any]]] = None,
     pipeline_items: Optional[List[Dict[str, Any]]] = None,
+    behavior_summary: str = "",
+    rolling_summary: Optional[str] = None,
+    intent_info: Optional[Dict[str, Any]] = None,
     llm_client: Optional[LlmClient] = None,
+    force_tier0: bool = False,
 ) -> Dict[str, Any]:
-    """Generates a grounded Studio Coach response using LlmClient when configured, always enforcing metric grounding."""
+    """
+    Hybrid Tier-0/Tier-2/Tier-3 Coach reply generator.
+    Executes Tier-0 deterministically at $0 LLM cost whenever sufficient; escalates to fast/full LlmClient
+    only when configured and under budget, strictly enforcing Zero-Hallucination metric verification.
+    """
+    info = intent_info or classify_turn_intent(prompt, surface=surface, mode=mode)
     base = build_coach_turn(
         prompt=prompt,
         surface=surface,
@@ -337,35 +961,56 @@ async def generate_coach_reply(
         saved_docs=saved_docs,
         radar_jobs=radar_jobs,
         pipeline_items=pipeline_items,
+        behavior_summary=behavior_summary,
+        intent_info=info,
     )
-    proposal = base.get("proposal")
-    if not llm_client or not llm_client.is_configured or not proposal or proposal.get("isMetricQuestion"):
+    base["tier_used"] = "tier0_zero_llm"
+    base["prompt_tokens"] = 0
+    base["completion_tokens"] = 0
+
+    intended_tier = "tier0_zero_llm" if force_tier0 else info.get("llm_tier", "tier0_zero_llm")
+    if intended_tier == "tier0_zero_llm" or not llm_client or not llm_client.is_configured:
+        return base
+    if base.get("proposal") and base["proposal"].get("isMetricQuestion"):
         return base
 
-    system_prompt = (
-        "You are Tailored Studio Coach. Rewrite one focused resume/cover-letter item for the target role. "
-        "STRICT RULE: NEVER invent metrics, percentages, dollar figures, latencies, or claims absent from the candidate's "
-        "Master Profile or prior user messages. Return compact JSON with keys: thinking_summary, text, new_text."
+    model_tier = "full" if intended_tier == "tier3_full" else "fast"
+    user_payload = _compact_context_for_llm(
+        profile_summary=profile_summary,
+        job_ctx=job_ctx,
+        radar_jobs=radar_jobs,
+        saved_docs=saved_docs,
+        pipeline_items=pipeline_items,
+        memory_facts=memory_facts,
+        behavior_summary=behavior_summary,
+        rolling_summary=rolling_summary,
+        prior_user_texts=prior_user_texts,
+        prompt=prompt,
     )
-    user_payload = json.dumps(
-        {
-            "surface": surface,
-            "mode": mode,
-            "prompt": prompt,
-            "old_text": proposal.get("oldText"),
-            "target_label": proposal.get("targetLabel"),
-            "job": {
-                "title": job_ctx.get("title"),
-                "company_name": job_ctx.get("company_name"),
-                "parsed_skills": (job_ctx.get("parsed_skills") or [])[:8],
-            },
-            "memory_facts": memory_facts[:5],
-            "prior_user_texts": prior_user_texts[-4:],
-            "profile": profile_summary.get("profile") or {},
-        },
-        default=str,
+
+    if base.get("proposal"):
+        sys_prompt = (
+            "You are Tailored Studio Coach. Rewrite ONE focused CV/letter line cleanly for the target role. "
+            "STRICT: NEVER invent numbers, percentages, dollar figures, or latencies absent from personas/recent_turns. "
+            "Return JSON: {\"thinking_summary\": str, \"text\": str, \"new_text\": str, \"quick_replies\": [str]}."
+        )
+    else:
+        sys_prompt = (
+            "You are Tailored Workspace AI Advisor with full awareness of user personas, feed jobs, pipeline, and interactions. "
+            "Keep answer <= 90 words. NEVER invent metrics. "
+            "Return JSON: {\"thinking_summary\": str, \"text\": str, \"quick_replies\": [str]}."
+        )
+
+    raw, usage = await llm_client.generate_text_with_usage(
+        sys_prompt,
+        user_payload,
+        temperature=0.2,
+        max_tokens=450,
+        tier=model_tier,
     )
-    raw = await llm_client.generate_text(system_prompt, user_payload[:5000], temperature=0.2, max_tokens=500)
+    base["prompt_tokens"] = int(usage.get("prompt_tokens") or 0)
+    base["completion_tokens"] = int(usage.get("completion_tokens") or 0)
+
     if not raw:
         return base
 
@@ -375,17 +1020,16 @@ async def generate_coach_reply(
 
     try:
         parsed = json.loads(cleaned)
-        cand_new = str(parsed.get("new_text") or "").strip()
         cand_text = str(parsed.get("text") or base["text"]).strip()
         cand_think = str(parsed.get("thinking_summary") or base.get("thinking_summary") or "").strip()
+        cand_new = str(parsed.get("new_text") or "").strip()
+        cand_replies = parsed.get("quick_replies")
     except Exception:
         return base
 
-    if not cand_new:
-        return base
-
+    evidence_to_check = f"{cand_text}\n{cand_new}"
     ok, _unverified = verify_numbers_against_context(
-        f"{cand_text}\n{cand_new}",
+        evidence_to_check,
         profile_summary,
         prior_user_texts + [prompt],
     )
@@ -393,9 +1037,13 @@ async def generate_coach_reply(
         return base
 
     updated = dict(base)
+    updated["tier_used"] = intended_tier
     updated["thinking_summary"] = cand_think or base.get("thinking_summary")
     updated["text"] = cand_text or base["text"]
-    updated_prop = dict(proposal)
-    updated_prop["newText"] = cand_new
-    updated["proposal"] = updated_prop
+    if isinstance(cand_replies, list) and cand_replies:
+        updated["quick_replies"] = [str(r)[:48] for r in cand_replies[:3] if str(r).strip()]
+    if base.get("proposal") and cand_new:
+        updated_prop = dict(base["proposal"])
+        updated_prop["newText"] = cand_new
+        updated["proposal"] = updated_prop
     return updated

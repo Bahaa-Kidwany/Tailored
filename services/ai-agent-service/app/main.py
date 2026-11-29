@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
@@ -40,7 +42,12 @@ from app.ambient import (
     update_agent_self_interaction,
     update_tier0_behavior_aggregates,
 )
-from app.coach import _get_top_memory_facts, generate_coach_reply
+from app.coach import (
+    _get_top_memory_facts,
+    build_compact_behavior_summary,
+    classify_turn_intent,
+    generate_coach_reply,
+)
 from app.models import (
     AgentCheckpointDB,
     AgentMessageDB,
@@ -62,6 +69,7 @@ class AiAgentSettings(ServiceSettings):
     jobs_service_url: str = "http://jobs-service:8003"
     documents_service_url: str = "http://documents-service:8004"
     pipeline_service_url: str = "http://pipeline-service:8005"
+    daily_token_budget: int = int(os.getenv("AGENT_DAILY_TOKEN_BUDGET", "150000"))
 
 
 settings = AiAgentSettings()
@@ -165,9 +173,15 @@ async def lifespan(app: FastAPI):
                     "ON behavioral_memory_facts USING hnsw (embedding vector_cosine_ops)"
                 )
             )
+            conn.execute(text("ALTER TABLE agent_threads ADD COLUMN IF NOT EXISTS rolling_summary TEXT"))
+            conn.execute(text("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS navigation_json JSONB"))
+            conn.execute(text("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS quick_replies_json JSONB"))
+            conn.execute(text("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS tier_used VARCHAR(32) DEFAULT 'tier0_zero_llm'"))
+            conn.execute(text("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS prompt_tokens INTEGER DEFAULT 0"))
+            conn.execute(text("ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS completion_tokens INTEGER DEFAULT 0"))
             conn.commit()
     except Exception as exc:
-        logger.warning("HNSW index creation skipped (%s)", exc)
+        logger.warning("Schema / HNSW upgrade step skipped (%s)", exc)
 
     redis_client = aioredis.from_url(settings.redis_url, decode_responses=True)
     app.state.redis = redis_client
@@ -413,8 +427,65 @@ async def get_thread(thread_id: str, ctx: RequestContext = Depends(require_user)
             d = m.model_dump()
             if m.id in proposals:
                 d["proposal"] = proposals[m.id]
+            if m.navigation_json:
+                d["navigationCard"] = json.loads(m.navigation_json)
+            if m.quick_replies_json:
+                d["quickReplies"] = json.loads(m.quick_replies_json)
             formatted_msgs.append(d)
         return {"thread": t.model_dump(), "messages": formatted_msgs}
+
+
+async def _fetch_cached_slice(
+    redis_client: aioredis.Redis,
+    client: InternalHttpClient,
+    *,
+    cache_key: str,
+    ttl_seconds: int,
+    url: str,
+    params: Optional[Dict[str, Any]] = None,
+    default_value: Any = None,
+) -> Any:
+    try:
+        cached = await redis_client.get(cache_key)
+        if cached:
+            return json.loads(cached)
+    except Exception:
+        pass
+    try:
+        resp = await client.get(url, params=params)
+        if resp.status_code == 200:
+            data = resp.json()
+            try:
+                await redis_client.setex(cache_key, ttl_seconds, json.dumps(data, default=str))
+            except Exception:
+                pass
+            return data
+    except Exception as exc:
+        logger.debug("Agent slice fetch failed for %s: %s", url, exc)
+    return default_value
+
+
+async def _record_usage_metrics(
+    redis_client: aioredis.Redis,
+    *,
+    user_id: str,
+    tier_used: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+) -> None:
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    tok_key = f"agent:tokens:daily:{user_id}:{day}"
+    tier_key = f"agent:tiers:daily:{user_id}:{day}"
+    total = max(0, int(prompt_tokens) + int(completion_tokens))
+    try:
+        if total:
+            cnt = await redis_client.incrby(tok_key, total)
+            if cnt == total:
+                await redis_client.expire(tok_key, 172800)
+        await redis_client.hincrby(tier_key, tier_used, 1)
+        await redis_client.expire(tier_key, 172800)
+    except Exception:
+        pass
 
 
 async def _run_coach_turn_and_stream(
@@ -430,6 +501,7 @@ async def _run_coach_turn_and_stream(
     parent_checkpoint_id: Optional[str] = None,
 ):
     client: InternalHttpClient = request.app.state.internal_http
+    redis_client: aioredis.Redis = request.app.state.redis
     trace_id, _ = get_current_trace_context()
 
     with Session(engine) as session:
@@ -439,11 +511,21 @@ async def _run_coach_turn_and_stream(
 
         eff_job_id = job_id or thread.job_id
         eff_doc_id = doc_id or thread.doc_id
+        surface = thread.surface
+        scope = thread.scope
+        rolling_summary = thread.rolling_summary
+
+    intent_info = classify_turn_intent(prompt, surface=surface, mode=mode, scope=scope)
+    req_slices = intent_info["required_slices"]
+    q_filter = intent_info.get("query_filter")
+
+    with Session(engine) as session:
+        thread = session.get(AgentThreadDB, thread_id)
         parent_cp = parent_checkpoint_id or thread.active_checkpoint_id
         cp = AgentCheckpointDB(
             thread_id=thread.id,
             parent_checkpoint_id=parent_cp,
-            state_json=json.dumps({"prompt": prompt, "mode": mode}),
+            state_json=json.dumps({"prompt": prompt, "mode": mode, "intent": intent_info["intent"]}),
         )
         session.add(cp)
         session.flush()
@@ -455,12 +537,24 @@ async def _run_coach_turn_and_stream(
             .order_by(AgentMessageDB.created_at.asc())
         ).all()
         prior_user_texts = [m.content_text for m in prior_msgs]
-        memory_facts = await _get_top_memory_facts(
-            session,
-            ctx.user_id,
-            prompt,
-            llm_client=llm_client,
-        )
+        if len(prior_msgs) >= 6 and not rolling_summary:
+            rolling_summary = "Earlier requests: " + " ; ".join(m.content_text[:60] for m in prior_msgs[:-3])[:380]
+            thread.rolling_summary = rolling_summary
+
+        memory_facts: List[str] = []
+        if "memory_facts" in req_slices:
+            memory_facts = await _get_top_memory_facts(
+                session,
+                ctx.user_id,
+                prompt,
+                llm_client=llm_client,
+            )
+
+        behavior_summary = ""
+        if "behavior_profile" in req_slices:
+            bprof = session.get(UserBehaviorProfileDB, ctx.user_id)
+            if bprof:
+                behavior_summary = build_compact_behavior_summary(bprof.model_dump())
 
         user_msg = AgentMessageDB(
             thread_id=thread.id,
@@ -473,28 +567,96 @@ async def _run_coach_turn_and_stream(
         thread.active_checkpoint_id = cp_id
         thread.updated_at = utc_now()
         session.add(thread)
-        surface = thread.surface
         session.commit()
 
-    # Assemble cross-service context asynchronously
-    prof_summary: Dict[str, Any] = {}
-    job_ctx: Dict[str, Any] = {}
+    # Lazy & Redis-cached cross-service slice retrieval (only fetches slices required for this intent)
+    async def _empty_dict() -> Dict[str, Any]:
+        return {}
+
+    async def _empty_list() -> List[Any]:
+        return []
+
+    prof_coro = (
+        _fetch_cached_slice(
+            redis_client,
+            client,
+            cache_key=f"agent:digest:profile:{ctx.user_id}",
+            ttl_seconds=300,
+            url=f"{settings.profile_service_url}/internal/profiles/{ctx.user_id}/agent-digest",
+            default_value={},
+        )
+        if "profile_digest" in req_slices
+        else _empty_dict()
+    )
+    job_coro = (
+        _fetch_cached_slice(
+            redis_client,
+            client,
+            cache_key=f"agent:digest:job:{ctx.user_id}:{eff_job_id}",
+            ttl_seconds=300,
+            url=f"{settings.jobs_service_url}/internal/jobs/{eff_job_id}/fit-context",
+            params={"user_id": ctx.user_id},
+            default_value={},
+        )
+        if ("job_ctx" in req_slices and eff_job_id)
+        else _empty_dict()
+    )
+    feed_cache_key = (
+        f"agent:digest:feed:{ctx.user_id}:q:{q_filter.lower()}"
+        if q_filter
+        else f"agent:digest:feed:{ctx.user_id}"
+    )
+    feed_coro = (
+        _fetch_cached_slice(
+            redis_client,
+            client,
+            cache_key=feed_cache_key,
+            ttl_seconds=120,
+            url=f"{settings.jobs_service_url}/internal/jobs/agent-feed",
+            params={"user_id": ctx.user_id, **({"q": q_filter} if q_filter else {}), "limit": 12},
+            default_value={"items": []},
+        )
+        if "feed_jobs" in req_slices
+        else _empty_dict()
+    )
+    docs_coro = (
+        _fetch_cached_slice(
+            redis_client,
+            client,
+            cache_key=f"agent:digest:docs:{ctx.user_id}",
+            ttl_seconds=180,
+            url=f"{settings.documents_service_url}/internal/documents/by-user/{ctx.user_id}",
+            params={"limit": 10},
+            default_value=[],
+        )
+        if "saved_docs" in req_slices
+        else _empty_list()
+    )
+    pipe_coro = (
+        _fetch_cached_slice(
+            redis_client,
+            client,
+            cache_key=f"agent:digest:pipeline:{ctx.user_id}",
+            ttl_seconds=180,
+            url=f"{settings.pipeline_service_url}/internal/pipeline/by-user/{ctx.user_id}",
+            params={"limit": 12},
+            default_value=[],
+        )
+        if "pipeline_items" in req_slices
+        else _empty_list()
+    )
+
+    prof_summary, job_ctx, feed_payload, saved_docs, pipeline_items = await asyncio.gather(
+        prof_coro, job_coro, feed_coro, docs_coro, pipe_coro
+    )
+    radar_jobs = feed_payload.get("items", []) if isinstance(feed_payload, dict) else []
+
+    day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     try:
-        pr = await client.get(f"{settings.profile_service_url}/internal/profiles/{ctx.user_id}/summary")
-        if pr.status_code == 200:
-            prof_summary = pr.json()
+        tokens_today = int(await redis_client.get(f"agent:tokens:daily:{ctx.user_id}:{day_str}") or 0)
     except Exception:
-        pass
-    if eff_job_id:
-        try:
-            jr = await client.get(
-                f"{settings.jobs_service_url}/internal/jobs/{eff_job_id}/fit-context",
-                params={"user_id": ctx.user_id},
-            )
-            if jr.status_code == 200:
-                job_ctx = jr.json()
-        except Exception:
-            pass
+        tokens_today = 0
+    budget_exhausted = tokens_today >= settings.daily_token_budget
 
     reply = await generate_coach_reply(
         prompt=prompt,
@@ -505,24 +667,51 @@ async def _run_coach_turn_and_stream(
         prior_user_texts=prior_user_texts,
         memory_facts=memory_facts,
         focused_anchor=focused_anchor,
+        saved_docs=saved_docs,
+        radar_jobs=radar_jobs,
+        pipeline_items=pipeline_items,
+        behavior_summary=behavior_summary,
+        rolling_summary=rolling_summary,
+        intent_info=intent_info,
         llm_client=llm_client,
+        force_tier0=budget_exhausted,
+    )
+    tier_used = reply.get("tier_used") or "tier0_zero_llm"
+    prompt_tokens = int(reply.get("prompt_tokens") or 0)
+    completion_tokens = int(reply.get("completion_tokens") or 0)
+    await _record_usage_metrics(
+        redis_client,
+        user_id=ctx.user_id,
+        tier_used=tier_used,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
     )
 
     if trace_id:
         await langfuse_client.record_trace(
             trace_id=trace_id,
-            name=f"coach.{surface}",
+            name=f"coach.{surface}.{intent_info['intent']}",
             user_id=ctx.user_id,
-            input_data={"prompt": prompt, "mode": mode, "surface": surface},
+            input_data={"prompt": prompt, "mode": mode, "surface": surface, "slices": sorted(req_slices)},
             output_data={
                 "text": reply.get("text"),
+                "tier_used": tier_used,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
                 "has_proposal": bool(reply.get("proposal")),
                 "has_action_card": bool(reply.get("action_card")),
+                "has_navigation_card": bool(reply.get("navigation_card")),
             },
             metadata={"thread_id": thread_id, "job_id": eff_job_id, "doc_id": eff_doc_id},
         )
 
     with Session(engine) as session:
+        update_agent_self_interaction(
+            session,
+            user_id=ctx.user_id,
+            interaction_type="ai.coach.mode_used",
+            payload={"mode": mode, "intent": intent_info["intent"]},
+        )
         assistant_msg = AgentMessageDB(
             thread_id=thread_id,
             checkpoint_id=cp_id,
@@ -532,6 +721,11 @@ async def _run_coach_turn_and_stream(
             resources_json=json.dumps(reply["resources"]) if reply.get("resources") else None,
             action_card_json=json.dumps(reply["action_card"]) if reply.get("action_card") else None,
             audit_json=json.dumps(reply["audit"]) if reply.get("audit") else None,
+            navigation_json=json.dumps(reply["navigation_card"]) if reply.get("navigation_card") else None,
+            quick_replies_json=json.dumps(reply["quick_replies"]) if reply.get("quick_replies") else None,
+            tier_used=tier_used,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             langfuse_trace_id=trace_id,
         )
         session.add(assistant_msg)
@@ -586,17 +780,28 @@ async def _run_coach_turn_and_stream(
     async def sse_gen():
         if reply.get("thinking_summary"):
             yield f"event: thinking_step\ndata: {json.dumps({'step': reply['thinking_summary']})}\n\n"
-            await asyncio.sleep(0.02)
-        yield f"event: text_delta\ndata: {json.dumps({'delta': reply['text']})}\n\n"
+            await asyncio.sleep(0.01)
+        words = reply["text"].split(" ")
+        chunk_size = max(6, len(words) // 4 + 1)
+        for idx in range(0, len(words), chunk_size):
+            prefix = " " if idx > 0 else ""
+            chunk = prefix + " ".join(words[idx : idx + chunk_size])
+            yield f"event: text_delta\ndata: {json.dumps({'delta': chunk})}\n\n"
         if proposal_dict:
             yield f"event: proposal_card\ndata: {json.dumps(proposal_dict)}\n\n"
         if action_dict:
             yield f"event: action_card\ndata: {json.dumps(action_dict)}\n\n"
+        if reply.get("navigation_card"):
+            yield f"event: navigation_card\ndata: {json.dumps(reply['navigation_card'])}\n\n"
         if reply.get("resources"):
             yield f"event: resource_list\ndata: {json.dumps(reply['resources'])}\n\n"
         if reply.get("audit"):
             yield f"event: audit_summary\ndata: {json.dumps(reply['audit'])}\n\n"
-        yield f"event: done\ndata: {json.dumps({'message_id': msg_id, 'checkpoint_id': cp_id, 'langfuse_trace_id': trace_id})}\n\n"
+        if reply.get("quick_replies"):
+            yield f"event: quick_replies\ndata: {json.dumps(reply['quick_replies'])}\n\n"
+        yield (
+            f"event: done\ndata: {json.dumps({'message_id': msg_id, 'checkpoint_id': cp_id, 'langfuse_trace_id': trace_id, 'tier_used': tier_used, 'prompt_tokens': prompt_tokens, 'completion_tokens': completion_tokens})}\n\n"
+        )
 
     return StreamingResponse(
         sse_gen(),
@@ -727,6 +932,7 @@ async def confirm_action_card(
     ctx: RequestContext = Depends(require_user),
 ) -> Dict[str, Any]:
     client: InternalHttpClient = request.app.state.internal_http
+    redis_client: aioredis.Redis = request.app.state.redis
     msg_prefix = action_id.replace("act_", "")
     with Session(engine) as session:
         msg = session.exec(
@@ -734,17 +940,31 @@ async def confirm_action_card(
         ).first()
         if not msg or not msg.action_card_json:
             raise NotFoundError("Action card not found.")
+        parent_thread = session.get(AgentThreadDB, msg.thread_id)
+        if not parent_thread or parent_thread.user_id != ctx.user_id:
+            raise NotFoundError("Action card not found.")
+
         ac = json.loads(msg.action_card_json)
+        action_type = str(ac.get("actionType") or "")
         if not payload.confirm:
             ac["status"] = "cancelled"
             msg.action_card_json = json.dumps(ac)
             session.add(msg)
+            update_agent_self_interaction(
+                session,
+                user_id=ctx.user_id,
+                interaction_type="ai.action.confirmed",
+                payload={"action_type": action_type, "confirmed": False},
+            )
             session.commit()
             return {"status": "cancelled", "action_card": ac}
 
         p = ac.get("payload") or {}
-        if ac.get("actionType") == "pipeline_stage" and p.get("jobId"):
-            await client.patch(
+        action_result: Dict[str, Any] = {}
+        redirect_route: Optional[str] = None
+
+        if action_type == "pipeline_stage" and p.get("jobId"):
+            resp = await client.patch(
                 f"{settings.pipeline_service_url}/internal/pipeline/by-job/{p['jobId']}",
                 json={
                     "user_id": ctx.user_id,
@@ -753,11 +973,87 @@ async def confirm_action_card(
                     "job_title": p.get("job_title", ""),
                 },
             )
+            if resp.status_code < 400:
+                action_result = resp.json()
+            await redis_client.delete(f"agent:digest:pipeline:{ctx.user_id}")
+        elif action_type in ("save_interest", "hide_job") and (p.get("jobId") or p.get("legacyJobId")):
+            target_jid = p.get("jobId") or p.get("legacyJobId")
+            resp = await client.post(
+                f"{settings.jobs_service_url}/internal/jobs/{target_jid}/triage",
+                json={"user_id": ctx.user_id, "action": action_type},
+            )
+            if resp.status_code < 400:
+                action_result = resp.json()
+            await redis_client.delete(f"agent:digest:feed:{ctx.user_id}")
+        elif action_type == "switch_persona" and p.get("persona_id"):
+            resp = await client.patch(
+                f"{settings.profile_service_url}/internal/profiles/{ctx.user_id}/active-persona",
+                json={"persona_id": p["persona_id"]},
+            )
+            if resp.status_code < 400:
+                action_result = resp.json()
+            await redis_client.delete(
+                f"agent:digest:profile:{ctx.user_id}",
+                f"agent:digest:feed:{ctx.user_id}",
+            )
+        elif action_type == "trigger_radar_sweep":
+            resp = await client.post(
+                f"{settings.jobs_service_url}/internal/jobs/agent-sweep",
+                json={
+                    "user_id": ctx.user_id,
+                    "query": p.get("query", "AI & Data Science"),
+                    "location": p.get("location", "Egypt, Saudi Arabia, Remote"),
+                },
+            )
+            if resp.status_code < 400:
+                action_result = resp.json()
+            await redis_client.delete(f"agent:digest:feed:{ctx.user_id}")
+        elif action_type in ("navigate", "start_tailor_cv"):
+            redirect_route = p.get("route")
+
         ac["status"] = "confirmed"
         msg.action_card_json = json.dumps(ac)
         session.add(msg)
+        update_agent_self_interaction(
+            session,
+            user_id=ctx.user_id,
+            interaction_type="ai.action.confirmed",
+            payload={"action_type": action_type, "confirmed": True},
+        )
+        _enqueue_outbox(
+            session,
+            event_type="ai.action.confirmed",
+            user_id=ctx.user_id,
+            anon_id=ctx.analytics_anon_id,
+            feature_key="ai.coach.action.confirm",
+            payload={"user_id": ctx.user_id, "action_type": action_type, "confirmed": True},
+        )
         session.commit()
-        return {"status": "confirmed", "action_card": ac}
+        return {
+            "status": "confirmed",
+            "action_card": ac,
+            "result": action_result,
+            "redirect_route": redirect_route,
+        }
+
+
+@app.get("/api/v1/agent/usage")
+async def get_agent_usage(
+    request: Request,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    redis_client: aioredis.Redis = request.app.state.redis
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    tokens_used = int(await redis_client.get(f"agent:tokens:daily:{ctx.user_id}:{day}") or 0)
+    tiers_raw = await redis_client.hgetall(f"agent:tiers:daily:{ctx.user_id}:{day}")
+    tiers = {k: int(v) for k, v in tiers_raw.items()}
+    return {
+        "date": day,
+        "tokens_used": tokens_used,
+        "daily_token_budget": settings.daily_token_budget,
+        "remaining_tokens": max(0, settings.daily_token_budget - tokens_used),
+        "tiers": tiers,
+    }
 
 
 # --- AI Behavioral Memory Inspector & Proactive Suggestions ---

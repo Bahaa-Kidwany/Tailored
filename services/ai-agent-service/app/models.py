@@ -72,6 +72,7 @@ class AgentThreadDB(SQLModel, table=True):
     job_id: Optional[str] = Field(default=None, max_length=64)
     title: str = Field(default="Studio Coach Thread", max_length=200)
     active_checkpoint_id: Optional[str] = Field(default=None, max_length=64)
+    rolling_summary: Optional[str] = Field(default=None)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -114,6 +115,17 @@ class AgentMessageDB(SQLModel, table=True):
         default=None,
         sa_column=Column(Text().with_variant(JSONB(), "postgresql"), nullable=True),
     )
+    navigation_json: Optional[str] = Field(
+        default=None,
+        sa_column=Column(Text().with_variant(JSONB(), "postgresql"), nullable=True),
+    )
+    quick_replies_json: Optional[str] = Field(
+        default=None,
+        sa_column=Column(Text().with_variant(JSONB(), "postgresql"), nullable=True),
+    )
+    tier_used: str = Field(default="tier0_zero_llm", max_length=32)
+    prompt_tokens: int = Field(default=0)
+    completion_tokens: int = Field(default=0)
     langfuse_trace_id: Optional[str] = Field(default=None, max_length=64)
     created_at: datetime = Field(default_factory=utc_now)
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -20,6 +20,8 @@ class LlmClient:
         openai_api_key: Optional[str] = None,
         gemini_model: Optional[str] = None,
         openai_model: Optional[str] = None,
+        gemini_full_model: Optional[str] = None,
+        openai_full_model: Optional[str] = None,
         gemini_embed_model: Optional[str] = None,
         openai_embed_model: Optional[str] = None,
     ) -> None:
@@ -31,6 +33,12 @@ class LlmClient:
         ).strip()
         self.gemini_model = (gemini_model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")).strip()
         self.openai_model = (openai_model or os.getenv("OPENAI_MODEL", "gpt-4o-mini")).strip()
+        self.gemini_full_model = (
+            gemini_full_model or os.getenv("GEMINI_FULL_MODEL", "gemini-2.5-pro") or self.gemini_model
+        ).strip()
+        self.openai_full_model = (
+            openai_full_model or os.getenv("OPENAI_FULL_MODEL", "gpt-4o") or self.openai_model
+        ).strip()
         self.gemini_embed_model = (
             gemini_embed_model or os.getenv("GEMINI_EMBED_MODEL", "text-embedding-004")
         ).strip()
@@ -42,20 +50,25 @@ class LlmClient:
     def is_configured(self) -> bool:
         return bool(self.gemini_api_key or self.openai_api_key)
 
-    async def generate_text(
+    async def generate_text_with_usage(
         self,
         system_prompt: str,
         user_prompt: str,
         temperature: float = 0.2,
         max_tokens: int = 1200,
-    ) -> Optional[str]:
+        tier: str = "fast",
+    ) -> Tuple[Optional[str], Dict[str, Any]]:
+        empty_usage: Dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "model": ""}
         if not self.is_configured:
-            return None
+            return None, empty_usage
+
+        g_model = self.gemini_full_model if tier == "full" else self.gemini_model
+        o_model = self.openai_full_model if tier == "full" else self.openai_model
 
         if self.gemini_api_key:
             url = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{self.gemini_model}:generateContent"
+                f"{g_model}:generateContent"
             )
             payload = {
                 "systemInstruction": {"parts": [{"text": system_prompt}]},
@@ -75,11 +88,17 @@ class LlmClient:
                     if resp.status_code < 400:
                         data = resp.json()
                         candidates = data.get("candidates") or []
+                        um = data.get("usageMetadata") or {}
+                        usage = {
+                            "prompt_tokens": int(um.get("promptTokenCount") or 0),
+                            "completion_tokens": int(um.get("candidatesTokenCount") or 0),
+                            "model": g_model,
+                        }
                         if candidates:
                             parts = (candidates[0].get("content") or {}).get("parts") or []
                             text = "".join(str(p.get("text") or "") for p in parts).strip()
                             if text:
-                                return text
+                                return text, usage
                     else:
                         logger.warning("Gemini generateContent returned %s", resp.status_code)
             except Exception as exc:
@@ -92,7 +111,7 @@ class LlmClient:
                         "https://api.openai.com/v1/chat/completions",
                         headers={"Authorization": f"Bearer {self.openai_api_key}"},
                         json={
-                            "model": self.openai_model,
+                            "model": o_model,
                             "messages": [
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
@@ -104,16 +123,39 @@ class LlmClient:
                     if resp.status_code < 400:
                         data = resp.json()
                         choices = data.get("choices") or []
+                        u = data.get("usage") or {}
+                        usage = {
+                            "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                            "completion_tokens": int(u.get("completion_tokens") or 0),
+                            "model": o_model,
+                        }
                         if choices:
                             content = ((choices[0].get("message") or {}).get("content") or "").strip()
                             if content:
-                                return content
+                                return content, usage
                     else:
                         logger.warning("OpenAI chat completions returned %s", resp.status_code)
             except Exception as exc:
                 logger.warning("OpenAI chat completions error: %s", exc)
 
-        return None
+        return None, empty_usage
+
+    async def generate_text(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.2,
+        max_tokens: int = 1200,
+        tier: str = "fast",
+    ) -> Optional[str]:
+        text, _usage = await self.generate_text_with_usage(
+            system_prompt,
+            user_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tier=tier,
+        )
+        return text
 
     async def embed_text(self, text: str, dim: int = 768) -> Optional[List[float]]:
         if not self.is_configured or not (text or "").strip():
