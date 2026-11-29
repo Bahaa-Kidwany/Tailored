@@ -43,6 +43,7 @@ export const AtelierSidebar: React.FC = () => {
     setIsIdentityDrawerOpen,
     setIsCommandPaletteOpen,
     setIsNotificationsDrawerOpen,
+    setIsAgentDrawerOpen,
     setIsShortcutsHelpOpen,
     signOut,
     dir,
@@ -271,6 +272,29 @@ export const AtelierSidebar: React.FC = () => {
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => setIsAgentDrawerOpen(true)}
+            className="t-sidebar-item"
+            title={
+              collapsed
+                ? dir === 'rtl'
+                  ? 'المساعد الذكي (Ctrl+J)'
+                  : 'Workspace AI Coach (Ctrl+J)'
+                : undefined
+            }
+          >
+            <span className="t-sidebar-item-left">
+              <TailoredIcon name="chat" size={16} color="var(--thread)" />
+              {!collapsed && <span>{dir === 'rtl' ? 'المساعد الذكي' : 'AI Coach'}</span>}
+            </span>
+            {!collapsed && (
+              <span className="t-sidebar-badge t-mono" style={{ fontSize: 10 }}>
+                Ctrl+J
+              </span>
+            )}
+          </button>
 
           <button
             type="button"

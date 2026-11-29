@@ -493,6 +493,8 @@ interface WorkspaceContextValue {
   setIsCommandPaletteOpen: (b: boolean) => void;
   isNotificationsDrawerOpen: boolean;
   setIsNotificationsDrawerOpen: (b: boolean) => void;
+  isAgentDrawerOpen: boolean;
+  setIsAgentDrawerOpen: (b: boolean) => void;
   quickPeekJob: JobItem | null;
   setQuickPeekJob: (j: JobItem | null) => void;
   outOfCreditsState: OutOfCreditsState | null;
@@ -676,6 +678,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isIdentityDrawerOpen, setIsIdentityDrawerOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isNotificationsDrawerOpen, setIsNotificationsDrawerOpen] = useState(false);
+  const [isAgentDrawerOpen, setIsAgentDrawerOpen] = useState(false);
   const [quickPeekJob, setQuickPeekJob] = useState<JobItem | null>(null);
   const [outOfCreditsState, setOutOfCreditsState] = useState<OutOfCreditsState | null>(null);
   const [isShortcutsHelpOpen, setIsShortcutsHelpOpen] = useState(false);
@@ -767,6 +770,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsCommandPaletteOpen((v) => !v);
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setIsAgentDrawerOpen((v) => !v);
+        return;
+      }
       const tag = (e.target as HTMLElement)?.tagName;
       const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement)?.isContentEditable;
       if (!isEditing && e.key === '?') {
@@ -777,6 +785,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsCommandPaletteOpen(false);
         setIsIdentityDrawerOpen(false);
         setIsNotificationsDrawerOpen(false);
+        setIsAgentDrawerOpen(false);
         setQuickPeekJob(null);
         setIsShortcutsHelpOpen(false);
       }
@@ -1778,6 +1787,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsCommandPaletteOpen,
         isNotificationsDrawerOpen,
         setIsNotificationsDrawerOpen,
+        isAgentDrawerOpen,
+        setIsAgentDrawerOpen,
         quickPeekJob,
         setQuickPeekJob,
         outOfCreditsState,

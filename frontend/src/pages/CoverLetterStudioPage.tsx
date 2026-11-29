@@ -166,6 +166,9 @@ export const CoverLetterStudioPage: React.FC = () => {
     setRadarJobs,
     interestList,
     addToInterest,
+    hideJob,
+    setPrimaryPersona,
+    runLiveSweep,
     pipelineItems,
     ingestJobUrlOrText,
     coverLetters,
@@ -184,6 +187,7 @@ export const CoverLetterStudioPage: React.FC = () => {
     openJobInCoverLetters,
     requestCreditAction,
     isJobUnlocked,
+    currentPath,
     navigateTo,
     pushToast,
   } = useWorkspace();
@@ -745,8 +749,9 @@ export const CoverLetterStudioPage: React.FC = () => {
     const msg = messages.find((m) => m.actionCard?.id === actionId);
     const card = msg?.actionCard;
     if (!card) return;
+    const payload = card.payload || {};
     if (card.actionType === 'pipeline_stage') {
-      const nextStatus = (card.payload?.status as 'applied' | 'interview' | 'saved') || 'applied';
+      const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
       const letterPayload: CoverLetterItem = {
         doc_id: activeLetter?.doc_id || `cl_${Date.now()}`,
         job_id: displayJob.id > 0 ? displayJob.id : null,
@@ -764,12 +769,30 @@ export const CoverLetterStudioPage: React.FC = () => {
         silent: true,
       });
       pushToast(`Pipeline updated: ${company} marked ${nextStatus}.`, { variant: 'success' });
+    } else if (card.actionType === 'save_interest') {
+      const jid = payload.jobId ?? payload.legacyJobId;
+      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || displayJob;
+      addToInterest(target);
+      pushToast(`Saved ${target.company_name} to Interest List.`, { variant: 'success' });
+    } else if (card.actionType === 'hide_job') {
+      const jid = payload.jobId ?? payload.legacyJobId;
+      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || displayJob;
+      hideJob(target.id);
+    } else if (card.actionType === 'switch_persona' && payload.persona_id) {
+      void setPrimaryPersona(String(payload.persona_id));
+    } else if (card.actionType === 'trigger_radar_sweep') {
+      void runLiveSweep(String(payload.query || 'AI & Data Science'));
+    } else if ((card.actionType === 'navigate' || card.actionType === 'start_tailor_cv') && payload.route) {
+      navigateTo(String(payload.route));
     }
     setMessages((prev) =>
       prev.map((m) =>
         m.actionCard?.id === actionId ? { ...m, actionCard: { ...m.actionCard, status: 'confirmed' } } : m
       )
     );
+    if (getAccessToken()) {
+      void AgentAPI.confirmAction(actionId, true).catch(() => {});
+    }
   };
 
   const handleAuditAction = (aud: AiAuditItem) => {
@@ -884,6 +907,20 @@ export const CoverLetterStudioPage: React.FC = () => {
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, actionCard } : m))
               ),
+            onNavigationCard: (navigationCard) => {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, navigationCard } : m))
+              );
+              if (navigationCard.autoRedirect && currentPath !== navigationCard.route) {
+                const prev = currentPath;
+                navigateTo(navigationCard.route);
+                pushToast(`Navigated to ${navigationCard.label}.`, {
+                  variant: 'info',
+                  undoLabel: 'Stay Back',
+                  onUndo: () => navigateTo(prev),
+                });
+              }
+            },
             onResourceList: (resources) =>
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, resources } : m))
@@ -891,6 +928,10 @@ export const CoverLetterStudioPage: React.FC = () => {
             onAuditSummary: (audit) =>
               setMessages((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, audit } : m))
+              ),
+            onQuickReplies: (quickReplies) =>
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, quickReplies } : m))
               ),
           }
         );
@@ -2173,6 +2214,7 @@ export const CoverLetterStudioPage: React.FC = () => {
           )
         }
         onAuditAction={handleAuditAction}
+        onNavigate={(card) => navigateTo(card.route)}
         onSwapSide={() => setSwapSides((s) => !s)}
         onCollapse={() => setCoachCollapsed(true)}
         onNewThread={() =>

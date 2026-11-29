@@ -4,6 +4,7 @@ import { AtelierSidebar } from './components/shell/AtelierSidebar';
 import { IdentityDrawer } from './components/shell/IdentityDrawer';
 import { CommandPalette } from './components/shell/CommandPalette';
 import { NotificationsDrawer, ShortcutsHelpModal } from './components/shell/NotificationsDrawer';
+import { WorkspaceAgentDrawer } from './components/shell/WorkspaceAgentDrawer';
 import { ToastStack, OfflineBanner } from './components/shell/ToastStack';
 import { QuickPeekJobDrawer } from './components/common/QuickPeekJobDrawer';
 import { OutOfCreditsModal } from './components/common/OutOfCreditsModal';
@@ -128,6 +129,7 @@ const AppRouter: React.FC = () => {
       <IdentityDrawer />
       <CommandPalette />
       <NotificationsDrawer />
+      <WorkspaceAgentDrawer />
       <QuickPeekJobDrawer />
       <OutOfCreditsModal />
       <ShortcutsHelpModal />

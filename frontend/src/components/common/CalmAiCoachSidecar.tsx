@@ -29,8 +29,23 @@ export interface AiActionCard {
   targetBadge: string;
   confirmLabel: string;
   status: 'pending' | 'confirmed' | 'cancelled';
-  actionType: 'pipeline_stage' | 'open_followup';
-  payload?: { jobId: number; status?: string };
+  actionType:
+    | 'pipeline_stage'
+    | 'open_followup'
+    | 'save_interest'
+    | 'hide_job'
+    | 'switch_persona'
+    | 'trigger_radar_sweep'
+    | 'navigate'
+    | 'start_tailor_cv';
+  payload?: Record<string, unknown>;
+}
+
+export interface AiNavigationCard {
+  route: string;
+  label: string;
+  reason: string;
+  autoRedirect?: boolean;
 }
 
 export interface AiAuditItem {
@@ -51,7 +66,9 @@ export interface AiChatMessage {
   proposal?: AiProposalItem;
   resources?: { heading: string; items: AiResourceItem[] };
   actionCard?: AiActionCard;
+  navigationCard?: AiNavigationCard;
   audit?: { heading: string; items: AiAuditItem[] };
+  quickReplies?: string[];
 }
 
 export interface CalmAiCoachSidecarProps {
@@ -88,6 +105,7 @@ export interface CalmAiCoachSidecarProps {
   onConfirmAction?: (actionId: string) => void;
   onCancelAction?: (actionId: string) => void;
   onAuditAction?: (item: AiAuditItem) => void;
+  onNavigate?: (card: AiNavigationCard) => void;
 }
 
 /**
@@ -132,6 +150,7 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
   onConfirmAction,
   onCancelAction,
   onAuditAction,
+  onNavigate,
 }) => {
   const isAtelier = variant === 'atelier';
   const [draft, setDraft] = useState('');
@@ -347,15 +366,15 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
                   isAtelier
                     ? undefined
                     : {
-                        width: '100%',
-                        textAlign: 'left',
-                        padding: '7px 8px',
-                        background: 'transparent',
-                        border: 'none',
-                        cursor: 'pointer',
-                        fontSize: 13,
-                        color: 'var(--ink)',
-                      }
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '7px 8px',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      color: 'var(--ink)',
+                    }
                 }
               >
                 {lbl}
@@ -380,7 +399,7 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
 
       {/* 2. Generous Borderless Conversation Stream */}
       <div ref={streamRef} onScroll={handleScroll} className="t-chat-stream">
-        {messages.map((msg) => {
+        {messages.map((msg, msgIdx) => {
           if (msg.role === 'user') {
             return (
               <div key={msg.id} className="t-chat-user-wrap">
@@ -477,16 +496,16 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
                         isAtelier
                           ? undefined
                           : {
-                              background: 'transparent',
-                              border: 'none',
-                              color: 'var(--dye)',
-                              fontFamily: 'var(--font-mono)',
-                              fontSize: 10.5,
-                              fontWeight: 600,
-                              letterSpacing: '0.08em',
-                              textTransform: 'uppercase',
-                              cursor: 'pointer',
-                            }
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--dye)',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            letterSpacing: '0.08em',
+                            textTransform: 'uppercase',
+                            cursor: 'pointer',
+                          }
                       }
                     >
                       Locate
@@ -622,16 +641,16 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
                       isAtelier
                         ? { padding: '3px 9px', fontSize: 12.5, color: 'var(--ink)' }
                         : {
-                            background: 'transparent',
-                            border: 'none',
-                            color: 'var(--ink)',
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            textTransform: 'uppercase',
-                            cursor: 'pointer',
-                            borderBottom: '1.5px solid var(--ink)',
-                          }
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--ink)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          textTransform: 'uppercase',
+                          cursor: 'pointer',
+                          borderBottom: '1.5px solid var(--ink)',
+                        }
                     }
                   >
                     Undo
@@ -650,13 +669,13 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
                       isAtelier
                         ? { padding: '3px 9px', fontSize: 12.5 }
                         : {
-                            background: 'transparent',
-                            border: 'none',
-                            color: 'var(--n700)',
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: 10.5,
-                            cursor: 'pointer',
-                          }
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--n700)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: 10.5,
+                          cursor: 'pointer',
+                        }
                     }
                   >
                     Retry
@@ -825,6 +844,54 @@ export const CalmAiCoachSidecar: React.FC<CalmAiCoachSidecarProps> = ({
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Card Type 5: Page Redirection Card */}
+              {msg.navigationCard && (
+                <div className="t-coach-card">
+                  <div className="t-coach-card-head">
+                    <span>Page Redirect</span>
+                    <span className="t-mono" style={{ fontSize: 11, color: 'var(--n500)' }}>
+                      {msg.navigationCard.route}
+                    </span>
+                  </div>
+                  <div style={{ padding: '8px 14px 10px' }}>
+                    <div style={{ fontWeight: 600, fontSize: 13.5, color: 'var(--ink)' }}>
+                      {msg.navigationCard.label}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--n700)', marginTop: 2, lineHeight: 1.45 }}>
+                      {msg.navigationCard.reason}
+                    </div>
+                  </div>
+                  {onNavigate && (
+                    <div className="t-proposal-foot">
+                      <button
+                        type="button"
+                        className={isAtelier ? 't-atelier-btn-primary' : 't-btn t-btn--primary t-btn--sm'}
+                        onClick={() => onNavigate(msg.navigationCard!)}
+                      >
+                        Go to {msg.navigationCard.label}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Contextual Quick Reply Follow-up Chips */}
+              {msg.quickReplies && msg.quickReplies.length > 0 && msgIdx === messages.length - 1 && !isStreaming && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                  {msg.quickReplies.map((qr) => (
+                    <button
+                      key={qr}
+                      type="button"
+                      className={isAtelier ? 't-atelier-starter-btn' : 't-chip t-chip--notch'}
+                      style={isAtelier ? { fontSize: 11.5, padding: '4px 10px' } : { cursor: 'pointer', fontSize: 11.5 }}
+                      onClick={() => onSendMessage(qr, mode)}
+                    >
+                      {qr}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

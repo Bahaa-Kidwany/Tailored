@@ -373,12 +373,18 @@ export const CvStudioPage: React.FC = () => {
     forkSavedDoc,
     openJobInStudio,
     openJobInCoverLetters,
+    addToInterest,
+    hideJob,
+    setPrimaryPersona,
+    runLiveSweep,
     addToPipeline,
     coachThreads,
     updateCoachThread,
     resetCoachThread,
     setSelectedCvForJob,
     isJobUnlocked,
+    currentPath,
+    navigateTo,
     pushToast,
   } = useWorkspace();
 
@@ -1099,13 +1105,29 @@ export const CvStudioPage: React.FC = () => {
   const handleConfirmAction = (actionId: string) => {
     const card = messages.find((m) => m.actionCard?.id === actionId)?.actionCard;
     if (!card) return;
+    const payload = card.payload || {};
     if (card.actionType === 'pipeline_stage') {
-      const nextStatus = (card.payload?.status as 'applied' | 'interview' | 'saved') || 'applied';
+      const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
       addToPipeline(activeStudioJob, nextStatus, activeStudioJob.recruiter_email || null, {
         tailoredCvDocId: activeStudioDoc?.doc_id || null,
         silent: true,
       });
       pushToast(`Pipeline updated: ${targetCompany} marked ${nextStatus}.`, { variant: 'success' });
+    } else if (card.actionType === 'save_interest') {
+      const jid = payload.jobId ?? payload.legacyJobId;
+      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || activeStudioJob;
+      addToInterest(target);
+      pushToast(`Saved ${target.company_name} to Interest List.`, { variant: 'success' });
+    } else if (card.actionType === 'hide_job') {
+      const jid = payload.jobId ?? payload.legacyJobId;
+      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || activeStudioJob;
+      hideJob(target.id);
+    } else if (card.actionType === 'switch_persona' && payload.persona_id) {
+      void setPrimaryPersona(String(payload.persona_id));
+    } else if (card.actionType === 'trigger_radar_sweep') {
+      void runLiveSweep(String(payload.query || 'AI & Data Science'));
+    } else if ((card.actionType === 'navigate' || card.actionType === 'start_tailor_cv') && payload.route) {
+      navigateTo(String(payload.route));
     }
     setMessagesForJob((prev) =>
       prev.map((m) =>
@@ -1196,6 +1218,20 @@ export const CvStudioPage: React.FC = () => {
               setMessagesForJob((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, actionCard } : m))
               ),
+            onNavigationCard: (navigationCard) => {
+              setMessagesForJob((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, navigationCard } : m))
+              );
+              if (navigationCard.autoRedirect && currentPath !== navigationCard.route) {
+                const prev = currentPath;
+                navigateTo(navigationCard.route);
+                pushToast(`Navigated to ${navigationCard.label}.`, {
+                  variant: 'info',
+                  undoLabel: 'Stay Back',
+                  onUndo: () => navigateTo(prev),
+                });
+              }
+            },
             onResourceList: (resources) =>
               setMessagesForJob((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, resources } : m))
@@ -1203,6 +1239,10 @@ export const CvStudioPage: React.FC = () => {
             onAuditSummary: (audit) =>
               setMessagesForJob((prev) =>
                 prev.map((m) => (m.id === assistantId ? { ...m, audit } : m))
+              ),
+            onQuickReplies: (quickReplies) =>
+              setMessagesForJob((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, quickReplies } : m))
               ),
           }
         );
@@ -2350,6 +2390,7 @@ export const CvStudioPage: React.FC = () => {
           )
         }
         onAuditAction={handleAuditAction}
+        onNavigate={(card) => navigateTo(card.route)}
         onSwapSide={() => setSwapSides((s) => !s)}
         onCollapse={() => setCoachCollapsed(true)}
         onNewThread={() =>

@@ -514,6 +514,31 @@ def check_full_e2e_workflow_and_benchmark(admin_headers: dict[str, str]) -> None
         assert stream_r.status_code == 200
         assert any(e["event"] == "proposal_card" for e in parse_sse_events(stream_r.text))
 
+        # 6b. Tier-0 Live Feed Awareness, Page Redirection & Token Usage Gate
+        feed_r = client.post(
+            f"/api/v1/agent/threads/{th.json()['id']}/messages:stream",
+            headers=h,
+            json={"prompt": "@Jobs show top matching jobs", "mode": "Surgical"},
+        )
+        assert feed_r.status_code == 200
+        feed_evs = parse_sse_events(feed_r.text)
+        res_ev = next((e["data"] for e in feed_evs if e["event"] == "resource_list"), None)
+        done_ev = next((e["data"] for e in feed_evs if e["event"] == "done"), None)
+        assert res_ev and len(res_ev.get("items", [])) >= 5
+        assert done_ev and done_ev.get("tier_used") == "tier0_zero_llm" and done_ev.get("prompt_tokens") == 0
+
+        nav_r = client.post(
+            f"/api/v1/agent/threads/{th.json()['id']}/messages:stream",
+            headers=h,
+            json={"prompt": "Take me to pipeline", "mode": "Surgical"},
+        )
+        assert nav_r.status_code == 200
+        nav_ev = next((e["data"] for e in parse_sse_events(nav_r.text) if e["event"] == "navigation_card"), None)
+        assert nav_ev and nav_ev.get("route") == "/pipeline" and nav_ev.get("autoRedirect") is True
+
+        usage_r = client.get("/api/v1/agent/usage", headers=h)
+        assert usage_r.status_code == 200 and usage_r.json().get("tiers", {}).get("tier0_zero_llm", 0) >= 2
+
         # 7. Pipeline CRM -> Outreach -> Dispatch Frozen Snapshot -> Round Note -> Notification
         pipe = client.post("/api/v1/pipeline", headers=h, json={"job_id": target_job["id"], "tailored_cv_doc_id": doc_id})
         assert pipe.status_code == 201

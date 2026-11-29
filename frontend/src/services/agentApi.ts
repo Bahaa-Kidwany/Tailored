@@ -1,5 +1,11 @@
 import { API_BASE, apiFetch, generateTraceparent, getAccessToken } from './apiClient';
-import type { AiActionCard, AiAuditItem, AiProposalItem, AiResourceItem } from '../components/common/CalmAiCoachSidecar';
+import type {
+  AiActionCard,
+  AiAuditItem,
+  AiNavigationCard,
+  AiProposalItem,
+  AiResourceItem,
+} from '../components/common/CalmAiCoachSidecar';
 
 export interface AgentThread {
   id: string;
@@ -34,9 +40,26 @@ export interface StreamTurnHandlers {
   onTextDelta?: (delta: string) => void;
   onProposalCard?: (card: AiProposalItem) => void;
   onActionCard?: (card: AiActionCard) => void;
+  onNavigationCard?: (card: AiNavigationCard) => void;
   onResourceList?: (resources: { heading: string; items: AiResourceItem[] }) => void;
   onAuditSummary?: (audit: { heading: string; items: AiAuditItem[] }) => void;
-  onDone?: (meta: { message_id: string; checkpoint_id: string; langfuse_trace_id?: string }) => void;
+  onQuickReplies?: (chips: string[]) => void;
+  onDone?: (meta: {
+    message_id: string;
+    checkpoint_id: string;
+    langfuse_trace_id?: string;
+    tier_used?: string;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+  }) => void;
+}
+
+export interface AgentUsageSummary {
+  date: string;
+  tokens_used: number;
+  daily_token_budget: number;
+  remaining_tokens: number;
+  tiers: Record<string, number>;
 }
 
 export const AgentAPI = {
@@ -99,8 +122,10 @@ export const AgentAPI = {
             else if (currentEvent === 'text_delta') handlers.onTextDelta?.(data.delta);
             else if (currentEvent === 'proposal_card') handlers.onProposalCard?.(data);
             else if (currentEvent === 'action_card') handlers.onActionCard?.(data);
+            else if (currentEvent === 'navigation_card') handlers.onNavigationCard?.(data);
             else if (currentEvent === 'resource_list') handlers.onResourceList?.(data);
             else if (currentEvent === 'audit_summary') handlers.onAuditSummary?.(data);
+            else if (currentEvent === 'quick_replies') handlers.onQuickReplies?.(data);
             else if (currentEvent === 'done') handlers.onDone?.(data);
           } catch {
             // ignore malformed sse chunk
@@ -122,11 +147,20 @@ export const AgentAPI = {
   },
 
   async confirmAction(actionId: string, confirm: boolean = true) {
-    return apiFetch(`/agent/actions/${actionId}/confirm`, {
+    return apiFetch<{
+      status: string;
+      action_card: Record<string, unknown>;
+      result?: Record<string, unknown>;
+      redirect_route?: string | null;
+    }>(`/agent/actions/${actionId}/confirm`, {
       method: 'POST',
       body: { confirm },
       featureKey: 'ai.coach.action.confirm',
     });
+  },
+
+  async getUsage(): Promise<AgentUsageSummary> {
+    return apiFetch('/agent/usage');
   },
 
   async getMemory(): Promise<{
