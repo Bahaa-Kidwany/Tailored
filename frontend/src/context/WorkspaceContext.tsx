@@ -20,7 +20,7 @@ import {
   type PipelineItem,
   type PipelineStatus,
 } from '../services/pipelineStorage';
-import type { AiChatMessage } from '../components/common/CalmAiCoachSidecar';
+import type { AiChatMessage, AiProposalItem } from '../components/common/CalmAiCoachSidecar';
 import { ApiError, getAccessToken } from '../services/apiClient';
 import { AuthAPI } from '../services/authApi';
 import { BillingAPI } from '../services/billingApi';
@@ -28,6 +28,21 @@ import { NotificationsAPI } from '../services/notificationsApi';
 import { TelemetrySDK } from '../services/telemetrySdk';
 
 export type CreditCurrency = 'EGP' | 'SAR' | 'AED' | 'USD';
+
+export interface CoachPageBridge {
+  surface: 'cv' | 'cover_letter';
+  contextLabel: string;
+  jobId?: string;
+  docId?: string;
+  focusedAnchor: { id: string; label: string } | null;
+  onClearFocusedAnchor: () => void;
+  onApplyProposal: (proposal: AiProposalItem) => void;
+  onUndoProposal: (proposal: AiProposalItem) => void;
+  onHoverProposal?: (anchorId: string | null) => void;
+  onLocateAnchor?: (anchorId: string) => void;
+  starterPrompts?: string[];
+  modes?: string[];
+}
 
 export interface CreditPackOption {
   id: string;
@@ -495,6 +510,8 @@ interface WorkspaceContextValue {
   setIsNotificationsDrawerOpen: (b: boolean) => void;
   isAgentDrawerOpen: boolean;
   setIsAgentDrawerOpen: (b: boolean) => void;
+  coachPageBridge: CoachPageBridge | null;
+  setCoachPageBridge: (bridge: CoachPageBridge | null) => void;
   quickPeekJob: JobItem | null;
   setQuickPeekJob: (j: JobItem | null) => void;
   outOfCreditsState: OutOfCreditsState | null;
@@ -572,7 +589,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [activeStudioDoc, setActiveStudioDoc] = useState<CvFitDetail | null>(null);
   const [activeStudioJob, setActiveStudioJob] = useState<JobItem>(DEFAULT_SAMPLE_JOBS[0]);
   const [coverLetterEntryMode, setCoverLetterEntryMode] = useState<'pitch' | 'letter' | 'followup'>('pitch');
-  const [coachThreads, setCoachThreads] = useState<Record<string, AiChatMessage[]>>({});
+  const [coachThreads, setCoachThreads] = useState<Record<string, AiChatMessage[]>>(() => {
+    try {
+      const saved = localStorage.getItem('tailored_coach_threads_v1');
+      if (saved) return JSON.parse(saved) as Record<string, AiChatMessage[]>;
+    } catch {
+      // ignore corrupted localStorage
+    }
+    return {};
+  });
+  const [coachPageBridge, setCoachPageBridge] = useState<CoachPageBridge | null>(null);
   const [selectedCvByJob, setSelectedCvByJob] = useState<Record<number, string>>({});
   const [coverLetters, setCoverLetters] = useState<CoverLetterItem[]>(() => [
     {
@@ -684,6 +710,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [isShortcutsHelpOpen, setIsShortcutsHelpOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tailored_coach_threads_v1', JSON.stringify(coachThreads));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [coachThreads]);
 
   useEffect(() => {
     document.documentElement.dir = dir;
@@ -1789,6 +1823,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsNotificationsDrawerOpen,
         isAgentDrawerOpen,
         setIsAgentDrawerOpen,
+        coachPageBridge,
+        setCoachPageBridge,
         quickPeekJob,
         setQuickPeekJob,
         outOfCreditsState,

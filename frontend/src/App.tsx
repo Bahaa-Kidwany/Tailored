@@ -118,6 +118,7 @@ const AppRouter: React.FC = () => {
         <div className={`t-workspace-frame ${isDarkStudioRoute ? 't-workspace-frame--dark' : ''}`}>
           <AtelierSidebar />
           <main className="t-workspace-main">{renderPage()}</main>
+          <WorkspaceAgentDrawer />
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -129,7 +130,6 @@ const AppRouter: React.FC = () => {
       <IdentityDrawer />
       <CommandPalette />
       <NotificationsDrawer />
-      <WorkspaceAgentDrawer />
       <QuickPeekJobDrawer />
       <OutOfCreditsModal />
       <ShortcutsHelpModal />

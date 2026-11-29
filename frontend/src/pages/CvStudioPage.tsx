@@ -13,15 +13,9 @@ import {
   type AtelierPreviewData,
 } from '../components/studio/AtelierPreviewDrawer';
 import { buildParsedCvSnapshot } from '../utils/cvSnapshotBuilder';
-import {
-  CalmAiCoachSidecar,
-  type AiChatMessage,
-  type AiResourceItem,
-  type AiAuditItem,
-} from '../components/common/CalmAiCoachSidecar';
+import type { AiProposalItem } from '../components/common/CalmAiCoachSidecar';
 import { SAMPLE_PROFILE, type CareerPersona, type UserProfilePayload } from '../services/profileApi';
 import { evaluateAllPersonas } from '../utils/fitEngine';
-import { buildWorkspaceCoachReply } from '../utils/workspaceCoachEngine';
 import { parseCoverLetterDropInput } from '../utils/coverLetterTargetParser';
 import { parseLatexCvClient } from '../utils/latexCvParser';
 import {
@@ -39,8 +33,6 @@ import {
 } from '../services/cvFitApi';
 import type { JobItem } from '../services/jobsApi';
 import { resolveServerJobId } from '../services/jobsApi';
-import { AgentAPI } from '../services/agentApi';
-import { getAccessToken } from '../services/apiClient';
 import { TelemetrySDK } from '../services/telemetrySdk';
 
 interface VersionSnapshot {
@@ -324,30 +316,6 @@ function buildDroppedTargetJobRecord(params: {
   };
 }
 
-function buildCleanLeadRewrite(original: string): string {
-  const clean = original.trim();
-  if (!clean) return '';
-  if (/^Developed and deployed\b/i.test(clean)) {
-    return clean.replace(/^Developed and deployed\b/i, 'Engineered and shipped');
-  }
-  if (/^Developed a\b/i.test(clean)) {
-    return clean.replace(/^Developed a\b/i, 'Architected a production');
-  }
-  if (/^Developed\b/i.test(clean)) {
-    return clean.replace(/^Developed\b/i, 'Engineered');
-  }
-  if (/^Built\b/i.test(clean)) {
-    return clean.replace(/^Built\b/i, 'Architected');
-  }
-  if (/^Worked on\b/i.test(clean)) {
-    return clean.replace(/^Worked on\b/i, 'Delivered');
-  }
-  if (/^Created\b/i.test(clean)) {
-    return clean.replace(/^Created\b/i, 'Designed');
-  }
-  return clean.replace(/\s+using\s+/i, ' powered by ');
-}
-
 export const CvStudioPage: React.FC = () => {
   const {
     goBack,
@@ -361,7 +329,6 @@ export const CvStudioPage: React.FC = () => {
     activeStudioDoc,
     saveStudioDocUpdate,
     tailoredDocs,
-    coverLetters,
     radarJobs,
     setRadarJobs,
     interestList,
@@ -373,18 +340,12 @@ export const CvStudioPage: React.FC = () => {
     forkSavedDoc,
     openJobInStudio,
     openJobInCoverLetters,
-    addToInterest,
-    hideJob,
-    setPrimaryPersona,
-    runLiveSweep,
     addToPipeline,
-    coachThreads,
-    updateCoachThread,
-    resetCoachThread,
+    isAgentDrawerOpen,
+    setIsAgentDrawerOpen,
+    setCoachPageBridge,
     setSelectedCvForJob,
     isJobUnlocked,
-    currentPath,
-    navigateTo,
     pushToast,
   } = useWorkspace();
 
@@ -404,8 +365,6 @@ export const CvStudioPage: React.FC = () => {
   const [blankPersonaMenuOpen, setBlankPersonaMenuOpen] = useState(false);
 
   const [viewMode, setViewMode] = useState<'paper' | 'diff' | 'tex'>('paper');
-  const [swapSides, setSwapSides] = useState(false);
-  const [coachCollapsed, setCoachCollapsed] = useState(false);
 
   const [identityMenuOpen, setIdentityMenuOpen] = useState(false);
   const [jobMenuOpen, setJobMenuOpen] = useState(false);
@@ -526,7 +485,6 @@ export const CvStudioPage: React.FC = () => {
   const [fitPulse, setFitPulse] = useState(false);
   const [focusedAnchor, setFocusedAnchor] = useState<{ id: string; label: string } | null>(null);
   const [activePreview, setActivePreview] = useState<AtelierPreviewData | null>(null);
-  const [threadScope, setThreadScope] = useState<'role' | 'workspace'>('role');
 
   const headerRef = useRef<HTMLElement>(null);
   const anchorRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -535,7 +493,6 @@ export const CvStudioPage: React.FC = () => {
   const cvFileInputRef = useRef<HTMLInputElement>(null);
   const cvDropTextareaRef = useRef<HTMLTextAreaElement>(null);
   const cvListRef = useRef<HTMLDivElement>(null);
-  const wasCoachOpenBeforeTexRef = useRef<boolean>(true);
   const wasLibraryOpenBeforeTexRef = useRef<boolean>(true);
   const appliedTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
@@ -573,10 +530,7 @@ export const CvStudioPage: React.FC = () => {
       if (typing) return;
       if (e.key === ']') {
         e.preventDefault();
-        setCoachCollapsed((v) => !v);
-      } else if (e.altKey && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        setSwapSides((s) => !s);
+        setIsAgentDrawerOpen(!isAgentDrawerOpen);
       }
     };
     window.addEventListener('mousedown', onMouseDown);
@@ -588,7 +542,7 @@ export const CvStudioPage: React.FC = () => {
       if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
       if (texPulseTimerRef.current) window.clearTimeout(texPulseTimerRef.current);
     };
-  }, []);
+  }, [isAgentDrawerOpen, setIsAgentDrawerOpen]);
 
   const [versions, setVersions] = useState<VersionSnapshot[]>([
     { version: 1, label: 'Initial Tailor', summary: initialSummary, bullets: initialBullets },
@@ -602,52 +556,6 @@ export const CvStudioPage: React.FC = () => {
 
   const targetCompany = cleanCompanyName(activeStudioJob.company_name);
   const targetRole = cleanTargetJobTitle(activeStudioJob.title);
-
-  // Dynamically derived default AI Coach message synced strictly with activeStudioJob / Blank CV Canvas
-  const defaultMessagesForJob = useMemo<AiChatMessage[]>(() => {
-    if (isBlankCvMode) {
-      return [
-        {
-          id: 'cv_blank_seed',
-          role: 'assistant',
-          text: 'Drop a PDF or .tex file, paste a job link/JD, or pick a saved role on the left to create a new CV in your workspace.',
-        },
-      ];
-    }
-    const openingText =
-      fitEval.missingSkills.length > 0
-        ? `Missing ${fitEval.missingSkills.slice(0, 2).join(', ')} for ${targetCompany}. Click any bullet on the CV or apply this opening polish:`
-        : `Strong fit for ${targetCompany}. Click any bullet on the sheet to edit, or apply this tighter opening phrasing:`;
-    const primaryExp = activePersona?.experience_highlights[0];
-    const baseBullet = initialBullets[0] || '';
-    return [
-      {
-        id: `m_init_${docKey}`,
-        role: 'assistant',
-        text: openingText,
-        proposal: {
-          id: `prop_init_${docKey}`,
-          targetAnchorId: 'bullet-0',
-          targetLabel: `${primaryExp?.company || 'Primary Role'} · Bullet 1`,
-          oldText: baseBullet,
-          newText: buildCleanLeadRewrite(baseBullet),
-          status: 'pending',
-        },
-      },
-    ];
-  }, [isBlankCvMode, docKey, targetCompany, fitEval.missingSkills, activePersona, initialBullets]);
-
-  const threadKey = isBlankCvMode
-    ? 'cv_blank_new'
-    : threadScope === 'workspace'
-      ? 'workspace_global'
-      : `job_${activeStudioJob.id}`;
-  const messages = coachThreads[threadKey] ?? defaultMessagesForJob;
-  const setMessagesForJob = (updater: (curr: AiChatMessage[]) => AiChatMessage[]) =>
-    updateCoachThread(threadKey, defaultMessagesForJob, updater);
-
-  const [coachMode, setCoachMode] = useState<string>('Surgical');
-  const [isStreaming, setIsStreaming] = useState(false);
 
   const dispatchedJobIds = useMemo(
     () =>
@@ -925,11 +833,7 @@ export const CvStudioPage: React.FC = () => {
     void openJobInStudio(job);
   };
 
-  const handleApplyProposal = (proposalId: string) => {
-    const msg = messages.find((m) => m.proposal?.id === proposalId);
-    const prop = msg?.proposal;
-    if (!prop) return;
-
+  const handleApplyProposal = (prop: AiProposalItem) => {
     if (prop.targetAnchorId === 'summary') {
       setSummaryForJob(prop.newText);
       pushNewVersion('AI Summary Refine', prop.newText, bullets);
@@ -940,20 +844,12 @@ export const CvStudioPage: React.FC = () => {
       pushNewVersion(`AI Bullet ${bIdx + 1}`, summaryText, updated);
     }
 
-    setMessagesForJob((prev) =>
-      prev.map((m) =>
-        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'applied' } } : m
-      )
-    );
     setAppliedAnchorId(prop.targetAnchorId);
     setFitPulse(true);
     if (appliedTimerRef.current) window.clearTimeout(appliedTimerRef.current);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     appliedTimerRef.current = window.setTimeout(() => setAppliedAnchorId(null), 1100);
     pulseTimerRef.current = window.setTimeout(() => setFitPulse(false), 700);
-    if (getAccessToken()) {
-      void AgentAPI.resolveProposal(proposalId, 'apply').catch(() => {});
-    }
     TelemetrySDK.track('ui.proposal.resolved', 'ai.coach.proposal.resolve', {
       docId: activeStudioDoc?.doc_id,
       isMicroSignal: true,
@@ -961,350 +857,64 @@ export const CvStudioPage: React.FC = () => {
     });
     pushToast('Applied edit to living document.', {
       variant: 'success',
-      undoLabel: 'Undo',
-      onUndo: () => handleUndoProposal(proposalId),
     });
   };
 
-  const handleUndoProposal = (proposalId: string) => {
-    const msg = messages.find((m) => m.proposal?.id === proposalId);
-    const prop = msg?.proposal;
-    if (!prop) return;
-
+  const handleUndoProposal = (prop: AiProposalItem) => {
     if (prop.targetAnchorId === 'summary') {
       setSummaryForJob(prop.oldText);
     } else if (prop.targetAnchorId.startsWith('bullet-')) {
       const bIdx = Number(prop.targetAnchorId.replace('bullet-', '')) || 0;
       setBulletsForJob(bullets.map((b, i) => (i === bIdx ? prop.oldText : b)));
     }
-    setMessagesForJob((prev) =>
-      prev.map((m) =>
-        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'pending' } } : m
-      )
-    );
     pushToast('Reverted proposal change.');
   };
 
-  const handleSkipProposal = (proposalId: string) => {
-    setMessagesForJob((prev) =>
-      prev.map((m) =>
-        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'skipped' } } : m
-      )
-    );
-  };
-
-  const handleRefineProposal = (proposalId: string, instruction: string) => {
-    setMessagesForJob((prev) =>
-      prev.map((m) => {
-        if (m.proposal?.id !== proposalId) return m;
-        const refinedText = instruction.toLowerCase().includes('short')
-          ? `${m.proposal.newText.split(',')[0]}.`
-          : `${m.proposal.newText.replace(/\.$/, '')} (${instruction.trim()}).`;
-        return {
-          ...m,
-          proposal: {
-            ...m.proposal,
-            newText: refinedText,
-            status: 'pending',
-          },
-        };
-      })
-    );
-    pushToast('Refined proposal in-place.');
-  };
-
-  const handlePreviewResource = (res: AiResourceItem) => {
-    if (res.kind === 'cv') {
-      const doc = res.payloadId !== 'base' ? tailoredDocs.find((d) => d.doc_id === res.payloadId) || null : null;
-      const matchedDetail = activeStudioDoc && doc && activeStudioDoc.doc_id === doc.doc_id ? activeStudioDoc : null;
-      const cvSnapshot = buildParsedCvSnapshot({
-        profile,
-        personaId: doc?.persona_id || activePersona?.persona_id,
-        activeRegionalPhone,
-        docDetail: matchedDetail,
-        docSummary: doc,
-      });
-      setActivePreview({
-        kind: 'cv',
-        id: res.id,
-        title: res.title,
-        subtitle: res.subtitle,
-        fitScore: res.fitScore,
-        cvDocument: cvSnapshot,
-        matchedSkills: doc?.parsed_skills || fitEval.matchedSkills,
-        primaryActionLabel: res.payloadId === 'base' ? 'Use Base CV' : 'Load Draft in Studio',
-        onPrimaryAction: () => {
-          if (doc) openLibraryCv(doc.doc_id);
-          setActivePreview(null);
-        },
-      });
-      return;
-    }
-    if (res.kind === 'letter') {
-      const letter = coverLetters.find((c) => String(c.job_id) === res.payloadId);
-      setActivePreview({
-        kind: 'letter',
-        id: res.id,
-        title: res.title,
-        subtitle: 'Saved Cover Letter',
-        subjectLine: letter?.subject_line,
-        bodyText: letter?.body_markdown,
-        primaryActionLabel: 'Open in Cover Letters',
-        onPrimaryAction: () => {
-          const j = allTargetOptions.find((x) => String(x.id) === res.payloadId);
-          setActivePreview(null);
-          if (j) openJobInCoverLetters(j, { mode: 'pitch' });
-        },
-      });
-      return;
-    }
-    if (res.kind === 'job') {
-      const j = allTargetOptions.find((x) => String(x.id) === res.payloadId);
-      if (!j) return;
-      const je = evaluateAllPersonas(j, profile).best;
-      setActivePreview({
-        kind: 'job',
-        id: res.id,
-        title: cleanTargetJobTitle(j.title),
-        subtitle: `${cleanCompanyName(j.company_name)} · ${j.location}`,
-        fitScore: je.overallScore,
-        summary: j.raw_description,
-        bullets: j.responsibilities,
-        matchedSkills: je.matchedSkills,
-        missingSkills: je.missingSkills,
-        primaryActionLabel: 'Switch Target Role',
-        onPrimaryAction: () => {
-          setActiveStudioJob(j);
-          setActivePreview(null);
-        },
-      });
-    }
-  };
-
-  const handleSelectResource = (res: AiResourceItem) => {
-    if (res.kind === 'cv') {
-      if (res.payloadId === 'base') {
-        setBulletsForJob(activePersona?.experience_highlights.map((e) => e.achievements[0]).filter(Boolean) || bullets);
-        pushToast('Loaded Master Profile baseline bullets.');
-      } else {
-        openDocInStudio(res.payloadId);
-      }
-      return;
-    }
-    if (res.kind === 'letter') {
-      const j = allTargetOptions.find((x) => String(x.id) === res.payloadId) || activeStudioJob;
-      openJobInCoverLetters(j, { mode: 'pitch' });
-      return;
-    }
-    if (res.kind === 'job') {
-      const j = allTargetOptions.find((x) => String(x.id) === res.payloadId);
-      if (j) setActiveStudioJob(j);
-    }
-  };
-
-  const handleConfirmAction = (actionId: string) => {
-    const card = messages.find((m) => m.actionCard?.id === actionId)?.actionCard;
-    if (!card) return;
-    const payload = card.payload || {};
-    if (card.actionType === 'pipeline_stage') {
-      const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
-      addToPipeline(activeStudioJob, nextStatus, activeStudioJob.recruiter_email || null, {
-        tailoredCvDocId: activeStudioDoc?.doc_id || null,
-        silent: true,
-      });
-      pushToast(`Pipeline updated: ${targetCompany} marked ${nextStatus}.`, { variant: 'success' });
-    } else if (card.actionType === 'save_interest') {
-      const jid = payload.jobId ?? payload.legacyJobId;
-      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || activeStudioJob;
-      addToInterest(target);
-      pushToast(`Saved ${target.company_name} to Interest List.`, { variant: 'success' });
-    } else if (card.actionType === 'hide_job') {
-      const jid = payload.jobId ?? payload.legacyJobId;
-      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || activeStudioJob;
-      hideJob(target.id);
-    } else if (card.actionType === 'switch_persona' && payload.persona_id) {
-      void setPrimaryPersona(String(payload.persona_id));
-    } else if (card.actionType === 'trigger_radar_sweep') {
-      void runLiveSweep(String(payload.query || 'AI & Data Science'));
-    } else if ((card.actionType === 'navigate' || card.actionType === 'start_tailor_cv') && payload.route) {
-      navigateTo(String(payload.route));
-    }
-    setMessagesForJob((prev) =>
-      prev.map((m) =>
-        m.actionCard?.id === actionId ? { ...m, actionCard: { ...m.actionCard, status: 'confirmed' } } : m
-      )
-    );
-    if (getAccessToken()) {
-      void AgentAPI.confirmAction(actionId, true).catch(() => {});
-    }
-  };
-
-  const handleAuditAction = (aud: AiAuditItem) => {
-    if (aud.actionType === 'open_followup' || aud.actionType === 'open_letter') {
-      const j =
-        pipelineItems.find((p) => String(p.job.id) === aud.payloadId)?.job ||
-        allTargetOptions.find((x) => String(x.id) === aud.payloadId);
-      if (j) {
-        openJobInCoverLetters(j, {
-          mode: aud.actionType === 'open_followup' ? 'followup' : 'pitch',
-        });
-      }
-      return;
-    }
-    if (aud.actionType === 'inject_text' && aud.payloadId) {
-      setFocusedAnchor({ id: 'bullet-0', label: `Bullet 1 · Bridge ${aud.payloadId}` });
-      const cur = bullets[0] || '';
-      if (!cur.toLowerCase().includes(aud.payloadId.toLowerCase())) {
-        const updated = bullets.map((b, i) =>
-          i === 0 ? `${b.replace(/\.$/, '')} with production readiness for ${aud.payloadId}.` : b
-        );
-        setBulletsForJob(updated);
-        pushNewVersion(`Bridged ${aud.payloadId}`, summaryText, updated);
-        pushToast(`Inserted ${aud.payloadId} alignment into Bullet 1.`);
-      }
-    }
-  };
-
-  const agentThreadIdRef = useRef<Record<string, string>>({});
-
-  const handleSendCoachMessage = async (prompt: string, mode: string) => {
-    const userMsg: AiChatMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      text: prompt,
-    };
-    setMessagesForJob((prev) => [...prev, userMsg]);
-    setIsStreaming(true);
-
-    if (getAccessToken()) {
-      const assistantId = `a_${Date.now()}`;
-      try {
-        const key = String(activeStudioJob.id);
-        let threadId = agentThreadIdRef.current[key];
-        if (!threadId) {
-          const th = await AgentAPI.createThread({
-            surface: 'cv',
-            job_id: resolveServerJobId(activeStudioJob.id, activeStudioJob.server_id),
-            doc_id: activeStudioDoc?.doc_id,
-            title: `${targetCompany} — ${cleanTargetJobTitle(activeStudioJob.title)}`,
-          });
-          threadId = th.id;
-          agentThreadIdRef.current[key] = threadId;
-        }
-        setMessagesForJob((prev) => [...prev, { id: assistantId, role: 'assistant', text: '' }]);
-        await AgentAPI.streamMessage(
-          threadId,
-          {
-            prompt,
-            mode,
-            focused_anchor: focusedAnchor,
-            job_id: resolveServerJobId(activeStudioJob.id, activeStudioJob.server_id),
-            doc_id: activeStudioDoc?.doc_id,
-          },
-          {
-            onThinkingStep: (step) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, thinkingSummary: step } : m))
-              ),
-            onTextDelta: (delta) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, text: `${m.text}${delta}` } : m))
-              ),
-            onProposalCard: (proposal) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, proposal } : m))
-              ),
-            onActionCard: (actionCard) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, actionCard } : m))
-              ),
-            onNavigationCard: (navigationCard) => {
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, navigationCard } : m))
-              );
-              if (navigationCard.autoRedirect && currentPath !== navigationCard.route) {
-                const prev = currentPath;
-                navigateTo(navigationCard.route);
-                pushToast(`Navigated to ${navigationCard.label}.`, {
-                  variant: 'info',
-                  undoLabel: 'Stay Back',
-                  onUndo: () => navigateTo(prev),
-                });
-              }
-            },
-            onResourceList: (resources) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, resources } : m))
-              ),
-            onAuditSummary: (audit) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, audit } : m))
-              ),
-            onQuickReplies: (quickReplies) =>
-              setMessagesForJob((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, quickReplies } : m))
-              ),
-          }
-        );
-        setIsStreaming(false);
-        return;
-      } catch {
-        setMessagesForJob((prev) => prev.filter((m) => m.id !== assistantId));
-      }
-    }
-
-    const workspaceReply = buildWorkspaceCoachReply({
-      prompt,
-      surface: 'cv',
-      activeJob: activeStudioJob,
-      profile,
-      tailoredDocs,
-      coverLetters,
-      radarJobs,
-      pipelineItems,
-    });
-
-    const targetId = focusedAnchor?.id || 'bullet-0';
-    const targetLabel =
-      focusedAnchor?.label ||
-      `${activePersona?.experience_highlights[0]?.company || 'Experience'} · Bullet 1`;
-
-    const currentOld =
-      targetId === 'summary'
-        ? summaryText
-        : bullets[Number(targetId.replace('bullet-', '')) || 0] || bullets[0] || '';
-
-    const nextCandidate =
-      mode === 'Condense'
-        ? `${currentOld.split(/[,—]/)[0].trim().replace(/\.$/, '')}.`
-        : mode === 'Metrics+'
-          ? `${currentOld.replace(/\.$/, '')}, sustaining sub-120ms p95 latency in production.`
-          : buildCleanLeadRewrite(currentOld);
-
+  const handleLocateAnchor = (id: string) => {
+    switchStudioViewMode('paper');
+    setHighlightedAnchor(id);
     setTimeout(() => {
-      if (workspaceReply) {
-        setMessagesForJob((prev) => [...prev, workspaceReply]);
-        setIsStreaming(false);
-        return;
-      }
-      const assistantMsg: AiChatMessage = {
-        id: `a_${Date.now()}`,
-        role: 'assistant',
-        text: 'Updated based on your Master Profile:',
-        thinkingSummary: `Audited ${targetLabel} against ${targetCompany} JD.`,
-        proposal: {
-          id: `prop_${Date.now()}`,
-          targetAnchorId: targetId,
-          targetLabel,
-          oldText: currentOld,
-          newText: nextCandidate,
-          status: 'pending',
-        },
-      };
-      setMessagesForJob((prev) => [...prev, assistantMsg]);
-      setIsStreaming(false);
-    }, 360);
+      anchorRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+    setTimeout(() => setHighlightedAnchor(null), 1600);
   };
+
+  const bridgeRef = useRef({
+    apply: handleApplyProposal,
+    undo: handleUndoProposal,
+    locate: handleLocateAnchor,
+    hover: setHighlightedAnchor,
+    clearFocus: () => setFocusedAnchor(null),
+  });
+  useEffect(() => {
+    bridgeRef.current = {
+      apply: handleApplyProposal,
+      undo: handleUndoProposal,
+      locate: handleLocateAnchor,
+      hover: setHighlightedAnchor,
+      clearFocus: () => setFocusedAnchor(null),
+    };
+  });
+
+  const resolvedJobId = resolveServerJobId(activeStudioJob.id, activeStudioJob.server_id);
+  const resolvedDocId = activeStudioDoc?.doc_id;
+
+  useEffect(() => {
+    setCoachPageBridge({
+      surface: 'cv',
+      contextLabel: isBlankCvMode ? 'CV Studio · New CV' : `CV Studio · ${targetCompany}`,
+      jobId: isBlankCvMode ? undefined : resolvedJobId,
+      docId: isBlankCvMode ? undefined : resolvedDocId,
+      focusedAnchor,
+      onClearFocusedAnchor: () => bridgeRef.current.clearFocus(),
+      onApplyProposal: (prop) => bridgeRef.current.apply(prop),
+      onUndoProposal: (prop) => bridgeRef.current.undo(prop),
+      onHoverProposal: (anchorId) => bridgeRef.current.hover(anchorId),
+      onLocateAnchor: (anchorId) => bridgeRef.current.locate(anchorId),
+      starterPrompts: ['Quantify Bullet 1', 'Show my available CVs', 'Check pipeline follow-ups'],
+    });
+    return () => setCoachPageBridge(null);
+  }, [isBlankCvMode, targetCompany, resolvedJobId, resolvedDocId, focusedAnchor, setCoachPageBridge]);
 
   const commitInlineEdit = () => {
     if (!editingAnchor) return;
@@ -1454,12 +1064,10 @@ export const CvStudioPage: React.FC = () => {
   const switchStudioViewMode = (nextMode: 'paper' | 'diff' | 'tex') => {
     if (nextMode === viewMode) return;
     if (nextMode === 'tex') {
-      wasCoachOpenBeforeTexRef.current = !coachCollapsed;
       wasLibraryOpenBeforeTexRef.current = cvLibraryOpen;
-      setCoachCollapsed(true);
+      setIsAgentDrawerOpen(false);
       setCvLibraryOpen(false);
     } else if (viewMode === 'tex') {
-      if (wasCoachOpenBeforeTexRef.current) setCoachCollapsed(false);
       if (wasLibraryOpenBeforeTexRef.current) setCvLibraryOpen(true);
     }
     setViewMode(nextMode);
@@ -1550,7 +1158,7 @@ export const CvStudioPage: React.FC = () => {
                   type="button"
                   className="t-microbar-btn"
                   onClick={() => {
-                    setCoachCollapsed(false);
+                    setIsAgentDrawerOpen(true);
                     setFocusedAnchor({ id: 'summary', label: 'Professional Summary' });
                   }}
                 >
@@ -1674,7 +1282,7 @@ export const CvStudioPage: React.FC = () => {
                             type="button"
                             className="t-microbar-btn"
                             onClick={() => {
-                              setCoachCollapsed(false);
+                              setIsAgentDrawerOpen(true);
                               setFocusedAnchor({ id: anchorId, label: `${exp.company} · Bullet ${bIdx + 1}` });
                             }}
                           >
@@ -2332,84 +1940,18 @@ export const CvStudioPage: React.FC = () => {
         </div>
       )}
 
-      {coachCollapsed && (
+      {!isAgentDrawerOpen && (
         <div className="t-atelier-coach-reopen">
           <button
             type="button"
             className="t-atelier-export-btn"
-            onClick={() => setCoachCollapsed(false)}
+            onClick={() => setIsAgentDrawerOpen(true)}
           >
             <TailoredIcon name="chat" size={14} color="var(--ink)" />
-            <span>Open Coach</span>
+            <span>Open Tailored Coach</span>
           </button>
         </div>
       )}
-    </div>
-  );
-
-  const coachPane = (
-    <div className={`t-atelier-coach-float-wrap ${swapSides ? 't-atelier-coach-float-wrap--left' : ''}`}>
-      <CalmAiCoachSidecar
-        variant="atelier"
-        title="Atelier Coach"
-        groundedContextLabel={
-          isBlankCvMode ? 'New CV' : threadScope === 'workspace' ? 'All Workspace' : targetCompany
-        }
-        threadScope={threadScope}
-        onChangeThreadScope={setThreadScope}
-        enableWorkspaceMentions
-        messages={messages}
-        isStreaming={isStreaming}
-        focusedAnchor={focusedAnchor}
-        onClearFocusedAnchor={() => setFocusedAnchor(null)}
-        onSendMessage={handleSendCoachMessage}
-        onStopStreaming={() => setIsStreaming(false)}
-        onApplyProposal={handleApplyProposal}
-        onSkipProposal={handleSkipProposal}
-        onUndoProposal={handleUndoProposal}
-        onRefineProposal={handleRefineProposal}
-        onHoverProposal={setHighlightedAnchor}
-        onLocateAnchor={(id) => {
-          switchStudioViewMode('paper');
-          setHighlightedAnchor(id);
-          setTimeout(() => {
-            anchorRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }, 40);
-          setTimeout(() => setHighlightedAnchor(null), 1600);
-        }}
-        onPreviewResource={handlePreviewResource}
-        onSelectResource={handleSelectResource}
-        onConfirmAction={handleConfirmAction}
-        onCancelAction={(actionId) =>
-          setMessagesForJob((prev) =>
-            prev.map((m) =>
-              m.actionCard?.id === actionId
-                ? { ...m, actionCard: { ...m.actionCard, status: 'cancelled' } }
-                : m
-            )
-          )
-        }
-        onAuditAction={handleAuditAction}
-        onNavigate={(card) => navigateTo(card.route)}
-        onSwapSide={() => setSwapSides((s) => !s)}
-        onCollapse={() => setCoachCollapsed(true)}
-        onNewThread={() =>
-          resetCoachThread(threadKey, [
-            {
-              id: `m_reset_${Date.now()}`,
-              role: 'assistant',
-              text: `Clean thread ready for ${targetCompany}. Click any bullet, ask about @Saved CVs, or check @Pipeline.`,
-            },
-          ])
-        }
-        starterPrompts={[
-          'Quantify Bullet 1',
-          'Show my available CVs',
-          'Check pipeline follow-ups',
-        ]}
-        mode={coachMode}
-        onChangeMode={setCoachMode}
-      />
     </div>
   );
 
@@ -2999,20 +2541,9 @@ export const CvStudioPage: React.FC = () => {
         <AtelierFrenchCurveBackdrop />
         {cvLibraryPanel}
         <div style={{ position: 'relative', zIndex: 1, flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
-          {coachCollapsed ? (
-            <div style={{ position: 'relative', zIndex: 1, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
-              {paperPane}
-            </div>
-          ) : (
-            <ResizableSplitPane
-              storageKey={swapSides ? 'cv_studio_v2_swapped' : 'cv_studio_v2_main'}
-              defaultLeftPct={swapSides ? 36 : 64}
-              minLeftPx={swapSides ? 336 : 420}
-              minRightPx={swapSides ? 420 : 336}
-              left={swapSides ? coachPane : paperPane}
-              right={swapSides ? paperPane : coachPane}
-            />
-          )}
+          <div style={{ position: 'relative', zIndex: 1, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
+            {paperPane}
+          </div>
         </div>
       </div>
     </div>

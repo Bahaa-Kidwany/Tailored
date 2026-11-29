@@ -2,6 +2,7 @@ import { API_BASE, apiFetch, generateTraceparent, getAccessToken } from './apiCl
 import type {
   AiActionCard,
   AiAuditItem,
+  AiChatMessage,
   AiNavigationCard,
   AiProposalItem,
   AiResourceItem,
@@ -62,10 +63,62 @@ export interface AgentUsageSummary {
   tiers: Record<string, number>;
 }
 
+export function mapServerMessagesToChat(serverMsgs: Array<Record<string, unknown>>): AiChatMessage[] {
+  const safeParse = <T,>(raw: unknown): T | undefined => {
+    if (!raw) return undefined;
+    if (typeof raw === 'object') return raw as T;
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+
+  return (serverMsgs || []).map((m, idx) => {
+    const rawProp = m.proposal as Record<string, unknown> | undefined;
+    const proposal: AiProposalItem | undefined = rawProp
+      ? {
+          id: String(rawProp.id || `prop_${idx}`),
+          targetAnchorId: String(rawProp.target_anchor_id || rawProp.targetAnchorId || 'summary'),
+          targetLabel: String(rawProp.target_label || rawProp.targetLabel || 'Focus'),
+          oldText: String(rawProp.old_text ?? rawProp.oldText ?? ''),
+          newText: String(rawProp.new_text ?? rawProp.newText ?? ''),
+          status:
+            rawProp.status === 'applied' || rawProp.status === 'skipped' ? rawProp.status : 'pending',
+          isMetricQuestion: Boolean(rawProp.is_metric_question ?? rawProp.isMetricQuestion),
+        }
+      : undefined;
+
+    return {
+      id: String(m.id || `srv_${idx}`),
+      role: m.role === 'user' ? 'user' : 'assistant',
+      text: String(m.content_text ?? m.text ?? ''),
+      thinkingSummary: m.thinking_summary ? String(m.thinking_summary) : undefined,
+      proposal,
+      resources: safeParse<{ heading: string; items: AiResourceItem[] }>(m.resources_json),
+      actionCard: safeParse<AiActionCard>(m.action_card_json),
+      navigationCard: (m.navigationCard as AiNavigationCard | undefined) ?? safeParse<AiNavigationCard>(m.navigation_json),
+      audit: safeParse<{ heading: string; items: AiAuditItem[] }>(m.audit_json),
+      quickReplies: (m.quickReplies as string[] | undefined) ?? safeParse<string[]>(m.quick_replies_json),
+    };
+  });
+}
+
 export const AgentAPI = {
   async listThreads(surface?: string): Promise<AgentThread[]> {
     const qs = surface ? `?surface=${encodeURIComponent(surface)}` : '';
     return apiFetch(`/agent/threads${qs}`);
+  },
+
+  async getThread(
+    threadId: string,
+    allBranches: boolean = false
+  ): Promise<{ thread: AgentThread; messages: Array<Record<string, unknown>> }> {
+    const qs = allBranches ? '?all_branches=true' : '';
+    return apiFetch(`/agent/threads/${threadId}${qs}`);
   },
 
   async createThread(payload: { surface: string; scope?: string; doc_id?: string; job_id?: string; title?: string }): Promise<AgentThread> {

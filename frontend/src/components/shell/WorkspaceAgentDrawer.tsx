@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalmAiCoachSidecar,
   type AiActionCard,
@@ -9,16 +9,24 @@ import {
 } from '../common/CalmAiCoachSidecar';
 import { TailoredIcon } from '../../brand/TailoredIcons';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { AgentAPI, type AgentUsageSummary } from '../../services/agentApi';
+import {
+  AgentAPI,
+  mapServerMessagesToChat,
+  type AgentThread,
+  type AgentUsageSummary,
+} from '../../services/agentApi';
 import { getAccessToken } from '../../services/apiClient';
 import { buildWorkspaceCoachReply } from '../../utils/workspaceCoachEngine';
 import { SAMPLE_PROFILE } from '../../services/profileApi';
+
+const THREAD_STORAGE_KEY = 'tailored_active_coach_thread_id_v1';
+const THREAD_KEY = 'workspace_global';
 
 const SEED_MESSAGES: AiChatMessage[] = [
   {
     id: 'ws_seed_1',
     role: 'assistant',
-    text: 'I have on-demand access to all your Master Profile personas, live Job Radar feed, saved CVs, Pipeline CRM threads, and behavioral preferences. Ask to compare roles, jump to any page, switch persona, or save/triage jobs.',
+    text: 'I am your unified Tailored Coach across every page — grounded in your Master Profile personas, live Job Radar feed, saved CVs & letters, Pipeline CRM, and behavioral preferences. Open any CV bullet to refine copy, or ask to compare roles, switch persona, update pipeline stages, or jump pages.',
     quickReplies: [
       '@Jobs show top matching jobs',
       '@Master Profile list all personas',
@@ -27,10 +35,27 @@ const SEED_MESSAGES: AiChatMessage[] = [
   },
 ];
 
+function getRouteContextTitle(path: string): string {
+  const clean = path.split('?')[0].replace(/\/+$/, '') || '/';
+  if (clean === '/dashboard' || clean === '/') return 'Dashboard';
+  if (clean === '/radar') return 'Job Radar';
+  if (clean.startsWith('/jobs/')) return 'Job Detail';
+  if (clean === '/interest') return 'Interest List';
+  if (clean === '/studio' || clean === '/cvs') return 'CV Studio';
+  if (clean === '/cover-letters') return 'Cover Letters';
+  if (clean === '/pipeline' || clean.startsWith('/pipeline/')) return 'Pipeline CRM';
+  if (clean === '/profile') return 'Master Profile';
+  if (clean === '/plans') return 'Plans & Credits';
+  if (clean === '/account') return 'Account & Memory';
+  if (clean === '/notifications') return 'Notifications';
+  return 'Workspace';
+}
+
 export const WorkspaceAgentDrawer: React.FC = () => {
   const {
     isAgentDrawerOpen,
     setIsAgentDrawerOpen,
+    coachPageBridge,
     currentPath,
     navigateTo,
     currentProfile,
@@ -56,35 +81,118 @@ export const WorkspaceAgentDrawer: React.FC = () => {
   } = useWorkspace();
 
   const [mode, setMode] = useState('Surgical');
+  const [scopeByContext, setScopeByContext] = useState<Record<string, 'role' | 'workspace'>>({});
   const [isStreaming, setIsStreaming] = useState(false);
   const [usage, setUsage] = useState<AgentUsageSummary | null>(null);
-  const threadIdRef = useRef<string | null>(null);
+  const [serverThreads, setServerThreads] = useState<AgentThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(THREAD_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  const loadedHistoryRef = useRef<boolean>(false);
   const [swapSide, setSwapSide] = useState(false);
 
-  const threadKey = 'workspace_global';
-  const messages = coachThreads[threadKey] || SEED_MESSAGES;
+  const messages = coachThreads[THREAD_KEY] || SEED_MESSAGES;
   const profile = currentProfile?.profile || SAMPLE_PROFILE;
 
+  const setPersistedThreadId = useCallback((id: string | null) => {
+    activeThreadIdRef.current = id;
+    setActiveThreadId(id);
+    try {
+      if (id) localStorage.setItem(THREAD_STORAGE_KEY, id);
+      else localStorage.removeItem(THREAD_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const setThreadMsgs = useCallback(
+    (updater: (curr: AiChatMessage[]) => AiChatMessage[]) => {
+      updateCoachThread(THREAD_KEY, SEED_MESSAGES, updater);
+    },
+    [updateCoachThread]
+  );
+
+  const scopeCtxKey = coachPageBridge ? coachPageBridge.surface : 'workspace';
+  const threadScope: 'role' | 'workspace' =
+    scopeByContext[scopeCtxKey] ?? (coachPageBridge ? 'role' : 'workspace');
+  const handleChangeThreadScope = useCallback(
+    (sc: 'role' | 'workspace') => {
+      setScopeByContext((prev) => ({ ...prev, [scopeCtxKey]: sc }));
+    },
+    [scopeCtxKey]
+  );
+
+  // Load persisted thread history and usage whenever Coach opens or user is authenticated
   useEffect(() => {
     if (!isAgentDrawerOpen || !getAccessToken()) return;
     void AgentAPI.getUsage()
       .then((u) => setUsage(u))
       .catch(() => {});
-  }, [isAgentDrawerOpen]);
+
+    void AgentAPI.listThreads()
+      .then((list) => {
+        setServerThreads(list);
+        if (loadedHistoryRef.current) return;
+        loadedHistoryRef.current = true;
+        const targetId =
+          activeThreadIdRef.current && list.some((t) => t.id === activeThreadIdRef.current)
+            ? activeThreadIdRef.current
+            : list[0]?.id || null;
+        if (targetId && !coachThreads[THREAD_KEY]?.some((m) => m.role === 'user')) {
+          setPersistedThreadId(targetId);
+          void AgentAPI.getThread(targetId)
+            .then((res) => {
+              const mapped = mapServerMessagesToChat(res.messages);
+              if (mapped.length > 0) {
+                resetCoachThread(THREAD_KEY, mapped);
+              }
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [isAgentDrawerOpen, coachThreads, resetCoachThread, setPersistedThreadId]);
+
+  const threadHistoryEntries = useMemo(() => {
+    const entries: Array<{ label: string; thread: AgentThread }> = [];
+    const seen = new Set<string>();
+    for (const t of serverThreads.slice(0, 12)) {
+      const base = `${t.title || 'Coach Thread'} (${t.surface}) · ${t.id.slice(0, 6)}`;
+      if (!seen.has(base)) {
+        seen.add(base);
+        entries.push({ label: base, thread: t });
+      }
+    }
+    return entries;
+  }, [serverThreads]);
 
   if (!isAgentDrawerOpen) return null;
 
-  const setThreadMsgs = (updater: (curr: AiChatMessage[]) => AiChatMessage[]) => {
-    updateCoachThread(threadKey, SEED_MESSAGES, updater);
+  const handleSelectHistory = (label: string) => {
+    const hit = threadHistoryEntries.find((e) => e.label === label);
+    if (!hit) return;
+    setPersistedThreadId(hit.thread.id);
+    if (getAccessToken()) {
+      void AgentAPI.getThread(hit.thread.id)
+        .then((res) => {
+          const mapped = mapServerMessagesToChat(res.messages);
+          resetCoachThread(THREAD_KEY, mapped.length > 0 ? mapped : SEED_MESSAGES);
+        })
+        .catch(() => {
+          pushToast('Could not load saved conversation.', { variant: 'error' });
+        });
+    }
   };
 
   const handleNavigate = (card: AiNavigationCard, fromAuto = false) => {
     const prev = currentPath;
     if (fromAuto && prev === card.route) return;
     navigateTo(card.route);
-    if (!fromAuto) {
-      setIsAgentDrawerOpen(false);
-    }
     pushToast(`Navigated to ${card.label}.`, {
       variant: 'info',
       undoLabel: fromAuto ? 'Stay Back' : undefined,
@@ -103,7 +211,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
 
   const handleConfirmAction = (actionId: string) => {
     const card: AiActionCard | undefined = messages.find((m) => m.actionCard?.id === actionId)?.actionCard;
-    if (!card) return;
+    if (!card || card.status !== 'pending') return;
     const payload = card.payload || {};
 
     if (card.actionType === 'pipeline_stage') {
@@ -124,7 +232,6 @@ export const WorkspaceAgentDrawer: React.FC = () => {
       void runLiveSweep(String(payload.query || 'AI & Data Science'));
     } else if ((card.actionType === 'navigate' || card.actionType === 'start_tailor_cv') && payload.route) {
       navigateTo(String(payload.route));
-      setIsAgentDrawerOpen(false);
     }
 
     setThreadMsgs((prev) =>
@@ -137,11 +244,88 @@ export const WorkspaceAgentDrawer: React.FC = () => {
         .then((res) => {
           if (res.redirect_route) {
             navigateTo(res.redirect_route);
-            setIsAgentDrawerOpen(false);
           }
         })
         .catch(() => {});
     }
+  };
+
+  const handleApplyProposal = (proposalId: string) => {
+    const prop = messages.find((m) => m.proposal?.id === proposalId)?.proposal;
+    if (!prop) return;
+    coachPageBridge?.onApplyProposal(prop);
+    setThreadMsgs((prev) =>
+      prev.map((m) =>
+        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'applied' } } : m
+      )
+    );
+    if (getAccessToken()) {
+      void AgentAPI.resolveProposal(proposalId, 'apply').catch(() => {});
+    }
+  };
+
+  const handleSkipProposal = (proposalId: string) => {
+    setThreadMsgs((prev) =>
+      prev.map((m) =>
+        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'skipped' } } : m
+      )
+    );
+    if (getAccessToken()) {
+      void AgentAPI.resolveProposal(proposalId, 'skip').catch(() => {});
+    }
+  };
+
+  const handleUndoProposal = (proposalId: string) => {
+    const prop = messages.find((m) => m.proposal?.id === proposalId)?.proposal;
+    if (!prop) return;
+    coachPageBridge?.onUndoProposal(prop);
+    setThreadMsgs((prev) =>
+      prev.map((m) =>
+        m.proposal?.id === proposalId ? { ...m, proposal: { ...m.proposal, status: 'pending' } } : m
+      )
+    );
+    if (getAccessToken()) {
+      void AgentAPI.resolveProposal(proposalId, 'undo').catch(() => {});
+    }
+  };
+
+  const handleRefineProposal = async (proposalId: string, instruction: string) => {
+    const cleanInst = instruction.trim() || 'concise';
+    if (getAccessToken()) {
+      try {
+        const res = await AgentAPI.resolveProposal(proposalId, 'refine', cleanInst);
+        const updatedText = String(res.proposal?.new_text || '');
+        if (updatedText) {
+          setThreadMsgs((prev) =>
+            prev.map((m) =>
+              m.proposal?.id === proposalId
+                ? { ...m, proposal: { ...m.proposal, newText: updatedText, status: 'pending' } }
+                : m
+            )
+          );
+          pushToast('Refined proposal cleanly.');
+        }
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Cannot refine proposal with unverified numbers.';
+        pushToast(msg, { variant: 'error' });
+        return;
+      }
+    }
+
+    setThreadMsgs((prev) =>
+      prev.map((m) => {
+        if (m.proposal?.id !== proposalId) return m;
+        const refinedText = cleanInst.toLowerCase().includes('short')
+          ? `${m.proposal.newText.split(',')[0]}.`
+          : m.proposal.newText.replace(/^(?:Built|Engineered|Worked on)\b/i, 'Spearheaded');
+        return {
+          ...m,
+          proposal: { ...m.proposal, newText: refinedText, status: 'pending' },
+        };
+      })
+    );
+    pushToast('Refined proposal.');
   };
 
   const handleSend = async (prompt: string, selectedMode: string) => {
@@ -149,24 +333,35 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     setThreadMsgs((prev) => [...prev, userMsg]);
     setIsStreaming(true);
 
+    const effSurface = coachPageBridge?.surface || 'workspace';
+    const effJobId = coachPageBridge?.jobId || activeStudioJob?.server_id || String(activeStudioJob?.id || '');
+    const effDocId = coachPageBridge?.docId;
+    const effAnchor = coachPageBridge?.focusedAnchor || null;
+
     if (getAccessToken()) {
       const assistantId = `wsa_${Date.now()}`;
       try {
-        if (!threadIdRef.current) {
+        let tid = activeThreadIdRef.current;
+        if (!tid) {
           const th = await AgentAPI.createThread({
-            surface: 'workspace',
-            scope: 'workspace',
-            title: 'Global Workspace Advisor',
+            surface: effSurface,
+            scope: threadScope,
+            doc_id: effDocId,
+            job_id: effJobId,
+            title: coachPageBridge?.contextLabel || 'Tailored Coach',
           });
-          threadIdRef.current = th.id;
+          tid = th.id;
+          setPersistedThreadId(tid);
         }
         setThreadMsgs((prev) => [...prev, { id: assistantId, role: 'assistant', text: '' }]);
         await AgentAPI.streamMessage(
-          threadIdRef.current,
+          tid,
           {
             prompt,
             mode: selectedMode,
-            job_id: activeStudioJob?.server_id || String(activeStudioJob?.id || ''),
+            focused_anchor: effAnchor,
+            job_id: effJobId,
+            doc_id: effDocId,
           },
           {
             onThinkingStep: (step) =>
@@ -207,6 +402,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
               ),
             onDone: () => {
               void AgentAPI.getUsage().then((u) => setUsage(u)).catch(() => {});
+              void AgentAPI.listThreads().then((list) => setServerThreads(list)).catch(() => {});
             },
           }
         );
@@ -220,7 +416,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     // Offline / local fallback
     const localReply = buildWorkspaceCoachReply({
       prompt,
-      surface: 'cv',
+      surface: coachPageBridge?.surface === 'cover_letter' ? 'cover-letter' : 'cv',
       activeJob: activeStudioJob,
       profile,
       tailoredDocs,
@@ -252,7 +448,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
         {
           id: `wsa_${Date.now()}`,
           role: 'assistant',
-          text: `Grounded on ${currentPath} (${profile.career_personas.length} persona tracks, ${radarJobs.length} feed jobs, ${pipelineItems.length} pipeline items). Sign in or pick a shortcut below to run live actions.`,
+          text: `Grounded on ${getRouteContextTitle(currentPath)} (${profile.career_personas.length} persona tracks, ${radarJobs.length} feed jobs, ${pipelineItems.length} pipeline items). Sign in or pick a shortcut below to run live actions.`,
           quickReplies: ['@Jobs show top matches', '@Pipeline check follow-ups', '@Master Profile list personas'],
         },
       ]);
@@ -265,19 +461,16 @@ export const WorkspaceAgentDrawer: React.FC = () => {
       const target = radarJobs.find((j) => String(j.id) === res.payloadId || String(j.server_id || '') === res.payloadId);
       if (target) {
         void openJobInStudio(target);
-        setIsAgentDrawerOpen(false);
         return;
       }
     }
     if (res.kind === 'cv') {
       void openDocInStudio(res.payloadId);
-      setIsAgentDrawerOpen(false);
       return;
     }
     if (res.kind === 'letter') {
       const target = radarJobs.find((j) => String(j.id) === res.payloadId) || activeStudioJob;
       openJobInCoverLetters(target, { mode: 'pitch' });
-      setIsAgentDrawerOpen(false);
     }
   };
 
@@ -288,79 +481,86 @@ export const WorkspaceAgentDrawer: React.FC = () => {
         radarJobs.find((j) => String(j.id) === aud.payloadId) ||
         activeStudioJob;
       openJobInCoverLetters(target, { mode: aud.actionType === 'open_followup' ? 'followup' : 'pitch' });
-      setIsAgentDrawerOpen(false);
     }
   };
 
-  const drawerLeft = swapSide ? dir !== 'rtl' : dir === 'rtl';
+  const panelLeft = swapSide ? dir !== 'rtl' : dir === 'rtl';
+  const contextLabel = coachPageBridge
+    ? coachPageBridge.contextLabel
+    : `${getRouteContextTitle(currentPath)} · ${activePersonaId}`;
 
   return (
-    <div className="t-drawer-backdrop" onClick={() => setIsAgentDrawerOpen(false)}>
-      <aside
-        className={`t-drawer ${drawerLeft ? '' : 't-drawer--right'}`}
-        style={{ width: 'min(480px, 96vw)', padding: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
-        onClick={(e) => e.stopPropagation()}
-        aria-label="Global Workspace AI Coach"
-      >
-        <CalmAiCoachSidecar
-          variant="atelier"
-          title="Workspace AI Coach"
-          groundedContextLabel={`${currentPath} · ${activePersonaId}`}
-          enableWorkspaceMentions
-          threadScope="workspace"
-          messages={messages}
-          isStreaming={isStreaming}
-          focusedAnchor={null}
-          onClearFocusedAnchor={() => {}}
-          onSendMessage={(p, m) => void handleSend(p, m)}
-          onStopStreaming={() => setIsStreaming(false)}
-          onApplyProposal={() => {}}
-          onSkipProposal={() => {}}
-          onUndoProposal={() => {}}
-          onRefineProposal={() => {}}
-          onHoverProposal={() => {}}
-          onLocateAnchor={() => {}}
-          onSelectResource={handleSelectResource}
-          onConfirmAction={handleConfirmAction}
-          onCancelAction={(actionId) =>
-            setThreadMsgs((prev) =>
-              prev.map((m) =>
-                m.actionCard?.id === actionId
-                  ? { ...m, actionCard: { ...m.actionCard, status: 'cancelled' } }
-                  : m
-              )
+    <aside
+      className={`t-global-coach-panel ${panelLeft ? 't-global-coach-panel--left' : ''}`}
+      aria-label="Tailored Coach"
+    >
+      <CalmAiCoachSidecar
+        variant="atelier"
+        title="Tailored Coach"
+        groundedContextLabel={contextLabel}
+        enableWorkspaceMentions
+        threadScope={threadScope}
+        onChangeThreadScope={handleChangeThreadScope}
+        messages={messages}
+        isStreaming={isStreaming}
+        focusedAnchor={coachPageBridge?.focusedAnchor || null}
+        onClearFocusedAnchor={() => coachPageBridge?.onClearFocusedAnchor()}
+        onSendMessage={(p, m) => void handleSend(p, m)}
+        onStopStreaming={() => setIsStreaming(false)}
+        onApplyProposal={handleApplyProposal}
+        onSkipProposal={handleSkipProposal}
+        onUndoProposal={handleUndoProposal}
+        onRefineProposal={(id, instr) => void handleRefineProposal(id, instr)}
+        onHoverProposal={(anchorId) => coachPageBridge?.onHoverProposal?.(anchorId)}
+        onLocateAnchor={(anchorId) => coachPageBridge?.onLocateAnchor?.(anchorId)}
+        onSelectResource={handleSelectResource}
+        onConfirmAction={handleConfirmAction}
+        onCancelAction={(actionId) =>
+          setThreadMsgs((prev) =>
+            prev.map((m) =>
+              m.actionCard?.id === actionId
+                ? { ...m, actionCard: { ...m.actionCard, status: 'cancelled' } }
+                : m
             )
-          }
-          onAuditAction={handleAuditAction}
-          onNavigate={(card) => handleNavigate(card, false)}
-          onSwapSide={() => setSwapSide((s) => !s)}
-          onCollapse={() => setIsAgentDrawerOpen(false)}
-          onNewThread={() => {
-            threadIdRef.current = null;
-            resetCoachThread(threadKey, SEED_MESSAGES);
-          }}
-          starterPrompts={[
+          )
+        }
+        onAuditAction={handleAuditAction}
+        onNavigate={(card) => handleNavigate(card, false)}
+        onSwapSide={() => setSwapSide((s) => !s)}
+        onCollapse={() => setIsAgentDrawerOpen(false)}
+        threadHistoryLabels={threadHistoryEntries.map((e) => e.label)}
+        onSwitchHistory={handleSelectHistory}
+        onNewThread={() => {
+          setPersistedThreadId(null);
+          resetCoachThread(THREAD_KEY, SEED_MESSAGES);
+        }}
+        starterPrompts={
+          coachPageBridge?.starterPrompts || [
             '@Jobs top matches in feed',
             'Take me to pipeline',
             '@Master Profile list all personas',
-          ]}
-          mode={mode}
-          onChangeMode={setMode}
-          contextSummary={
-            usage ? (
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }} className="t-mono">
-                <span style={{ color: 'var(--n700)' }}>
-                  Tier-0 Zero-LLM hits: <strong>{usage.tiers?.tier0_zero_llm || 0}</strong>
-                </span>
-                <span style={{ color: 'var(--n500)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <TailoredIcon name="check" size={11} color="var(--green)" />
-                  {usage.tokens_used.toLocaleString()} / {usage.daily_token_budget.toLocaleString()} tok today
-                </span>
-              </div>
-            ) : undefined
-          }
-        />
-      </aside>
-    </div>
+          ]
+        }
+        modes={coachPageBridge?.modes}
+        mode={mode}
+        onChangeMode={setMode}
+        contextSummary={
+          usage ? (
+            <div
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}
+              className="t-mono"
+            >
+              <span style={{ color: 'var(--n700)' }}>
+                Tier-0 Zero-LLM hits: <strong>{usage.tiers?.tier0_zero_llm || 0}</strong>
+              </span>
+              <span style={{ color: 'var(--n500)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <TailoredIcon name="check" size={11} color="var(--green)" />
+                {usage.tokens_used.toLocaleString()} / {usage.daily_token_budget.toLocaleString()} tok today
+              </span>
+            </div>
+          ) : undefined
+        }
+      />
+    </aside>
   );
 };

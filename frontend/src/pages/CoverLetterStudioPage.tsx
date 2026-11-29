@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { AtelierFrenchCurveBackdrop } from '../brand/BrandElements';
 import {
@@ -13,20 +12,12 @@ import {
   TypewriterDropPlaceholder,
   type TypewriterPromptItem,
 } from '../components/common/TypewriterDropPlaceholder';
-import {
-  CalmAiCoachSidecar,
-  type AiChatMessage,
-  type AiResourceItem,
-  type AiAuditItem,
-} from '../components/common/CalmAiCoachSidecar';
+import type { AiProposalItem } from '../components/common/CalmAiCoachSidecar';
 import { SAMPLE_PROFILE } from '../services/profileApi';
 import { cleanCompanyName, cleanTargetJobTitle, CvFitAPI } from '../services/cvFitApi';
 import { CoverLetterAPI, type CoverLetterItem } from '../services/coverLetterApi';
 import { extractEmail, resolveServerJobId, type JobItem } from '../services/jobsApi';
-import { AgentAPI } from '../services/agentApi';
-import { getAccessToken } from '../services/apiClient';
 import { evaluateAllPersonas } from '../utils/fitEngine';
-import { buildWorkspaceCoachReply } from '../utils/workspaceCoachEngine';
 import {
   composeTailoredOutreachDraft,
   parseCoverLetterDropInput,
@@ -40,48 +31,6 @@ const COVER_LETTER_DROP_PROMPTS: TypewriterPromptItem[] = [
   { icon: 'image', text: 'Drop or Ctrl+V a job post screenshot...' },
   { icon: 'coverLetter', text: 'Describe a role & recruiter email...' },
 ];
-
-function buildCoverLetterRewrite(
-  original: string,
-  mode: string,
-  tone: CoverLetterTone,
-  company: string,
-  role: string,
-  skills: string[]
-): string {
-  const clean = original.trim();
-  if (!clean) return '';
-  const leadStack = skills.slice(0, 3).join(', ') || 'Python, FastAPI, Docker';
-
-  if (mode === 'Condense') {
-    const firstSentence = clean.split('.')[0]?.trim();
-    if (firstSentence && firstSentence.length + 12 < clean.length) {
-      return `${firstSentence}. Ready to contribute measurable impact from day one at ${company}.`;
-    }
-    return clean.replace(/\s+/g, ' ').replace(/\bstrong interest in\b/i, 'focus on');
-  }
-
-  if (mode === 'Hook Swap') {
-    return `Shipping production ${leadStack} architectures maps directly to ${company}'s ${role} priorities—I bring verified end-to-end delivery ready for immediate impact.`;
-  }
-
-  if (mode === 'Check Claim') {
-    if (clean.includes('Master Profile')) return clean;
-    return `${clean.replace(/\.$/, '')}—backed by verified production delivery in my Master Profile.`;
-  }
-
-  if (/^I am writing to express|^Having architected/i.test(clean)) {
-    return tone === 'Founder-Direct'
-      ? `Your ${role} roadmap at ${company} maps directly to the production ${leadStack} systems I have built and shipped.`
-      : tone === 'Executive'
-        ? `I bring hands-on technical leadership across ${leadStack} systems aligned directly with ${company}'s ${role} charter.`
-        : `Building low-latency ${leadStack} services aligns directly with ${company}'s ${role} priorities, and I can contribute from week one.`;
-  }
-  if (/^In my recent work/i.test(clean)) {
-    return clean.replace(/^In my recent work at\b/i, 'Most recently at');
-  }
-  return `${clean.replace(/\.$/, '')}—refined for ${tone.toLowerCase()} clarity.`;
-}
 
 function buildQuickRoleCoverLetterRecord(params: {
   job: JobItem;
@@ -166,9 +115,6 @@ export const CoverLetterStudioPage: React.FC = () => {
     setRadarJobs,
     interestList,
     addToInterest,
-    hideJob,
-    setPrimaryPersona,
-    runLiveSweep,
     pipelineItems,
     ingestJobUrlOrText,
     coverLetters,
@@ -176,18 +122,17 @@ export const CoverLetterStudioPage: React.FC = () => {
     deleteCoverLetter,
     coverLetterEntryMode,
     setCoverLetterEntryMode,
-    coachThreads,
     updateCoachThread,
-    resetCoachThread,
+    isAgentDrawerOpen,
+    setIsAgentDrawerOpen,
+    setCoachPageBridge,
     selectedCvByJob,
     setSelectedCvForJob,
     addToPipeline,
     openJobInStudio,
     openDocInStudio,
-    openJobInCoverLetters,
     requestCreditAction,
     isJobUnlocked,
-    currentPath,
     navigateTo,
     pushToast,
   } = useWorkspace();
@@ -330,8 +275,6 @@ export const CoverLetterStudioPage: React.FC = () => {
   const [hookFocus, setHookFocus] = useState('Measured throughput & clean production engineering');
   const [lengthMode, setLengthMode] = useState<'compact' | 'balanced'>('balanced');
   const [viewMode, setViewMode] = useState<'clean' | 'keywords'>('clean');
-  const [swapSides, setSwapSides] = useState(false);
-  const [coachCollapsed, setCoachCollapsed] = useState(false);
 
   const [toOverrides, setToOverrides] = useState<Record<string, string>>({});
   const [ccSelf, setCcSelf] = useState(true);
@@ -352,7 +295,6 @@ export const CoverLetterStudioPage: React.FC = () => {
   const letterKey = activeLetter?.doc_id || `draft_${displayJob.id}`;
   const toEmail = toOverrides[letterKey] ?? detectedRecipientEmail;
 
-  const subjectKey = `${letterKey}_${coverLetterEntryMode}`;
   const subjectLine =
     subjectOverrides[letterKey] ??
     (coverLetterEntryMode === 'followup'
@@ -404,7 +346,6 @@ export const CoverLetterStudioPage: React.FC = () => {
   const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null);
   const [appliedAnchorId, setAppliedAnchorId] = useState<string | null>(null);
   const [fitPulse, setFitPulse] = useState(false);
-  const [threadScope, setThreadScope] = useState<'role' | 'workspace'>('role');
 
   const headerRef = useRef<HTMLElement>(null);
   const attachWrapRef = useRef<HTMLDivElement>(null);
@@ -455,10 +396,7 @@ export const CoverLetterStudioPage: React.FC = () => {
       if (typing) return;
       if (e.key === ']') {
         e.preventDefault();
-        setCoachCollapsed((v) => !v);
-      } else if (e.altKey && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        setSwapSides((s) => !s);
+        setIsAgentDrawerOpen(!isAgentDrawerOpen);
       }
     };
     window.addEventListener('mousedown', onMouseDown);
@@ -470,7 +408,7 @@ export const CoverLetterStudioPage: React.FC = () => {
       if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
       if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
     };
-  }, []);
+  }, [isAgentDrawerOpen, setIsAgentDrawerOpen]);
 
   const matchingJobCv = useMemo(
     () => tailoredDocs.find((d) => d.job_id === displayJob.id) || null,
@@ -499,63 +437,6 @@ export const CoverLetterStudioPage: React.FC = () => {
     () => paragraphs.join(' ').trim().split(/\s+/).filter(Boolean).length,
     [paragraphs]
   );
-
-  const threadKey = showBlankDropCanvas
-    ? 'cl_blank_new'
-    : threadScope === 'workspace'
-      ? 'workspace_global'
-      : `job_${displayJob.id}`;
-
-  const defaultMessagesForJob = useMemo<AiChatMessage[]>(() => {
-    if (showBlankDropCanvas) {
-      return [
-        {
-          id: 'cl_blank_seed',
-          role: 'assistant',
-          text: 'Drop any job link, raw JD, screenshot, or freeform note on the left canvas to generate a brand-new tailored cover letter — your saved history stays untouched.',
-        },
-      ];
-    }
-    const leadSkill = displayJob.parsed_skills[0] || 'Python';
-    return [
-      {
-        id: `cl_m1_${subjectKey}`,
-        role: 'assistant',
-        text:
-          coverLetterEntryMode === 'followup'
-            ? `Drafted a concise follow-up for ${company} referencing your submitted package.`
-            : fitEval.missingSkills.length > 0
-              ? `Ready to pitch ${company} (${tone} voice). Ask about @Saved CVs to attach, or apply this tighter opening hook:`
-              : `Strong fit for ${company} (${tone} voice). Ask about @Saved CVs to pick your attachment, or apply this opening polish:`,
-        proposal: {
-          id: `cl_prop_1_${letterKey}`,
-          targetAnchorId: 'para-1',
-          targetLabel: `Opening Hook · ${company}`,
-          oldText: defaultParagraphs[1] || defaultParagraphs[0],
-          newText: `Building low-latency ${leadSkill} and production backend systems aligns directly with ${company}'s ${role} charter — and my recent architecture work delivered verified operational gains.`,
-          status: 'pending',
-        },
-      },
-    ];
-  }, [
-    showBlankDropCanvas,
-    subjectKey,
-    coverLetterEntryMode,
-    company,
-    role,
-    tone,
-    letterKey,
-    displayJob.parsed_skills,
-    fitEval.missingSkills,
-    defaultParagraphs,
-  ]);
-
-  const messages = coachThreads[threadKey] ?? defaultMessagesForJob;
-  const setMessages = (updater: (curr: AiChatMessage[]) => AiChatMessage[]) =>
-    updateCoachThread(threadKey, defaultMessagesForJob, updater);
-
-  const [coachMode, setCoachMode] = useState('Tone Refine');
-  const [isStreaming, setIsStreaming] = useState(false);
 
   const openCvPreview = async (cvId: string) => {
     const reqId = ++previewReqIdRef.current;
@@ -665,164 +546,6 @@ export const CoverLetterStudioPage: React.FC = () => {
     }
   };
 
-  const handlePreviewResource = (res: AiResourceItem) => {
-    if (res.kind === 'cv') {
-      void openCvPreview(res.payloadId);
-      return;
-    }
-    if (res.kind === 'letter') {
-      const letter = historyLetters.find((c) => String(c.job_id) === res.payloadId);
-      setActivePreview({
-        kind: 'letter',
-        id: res.id,
-        title: res.title,
-        subtitle: 'Saved Cover Letter',
-        subjectLine: letter?.subject_line || subjectLine,
-        bodyText: letter?.body_markdown || paragraphs.join('\n\n'),
-        primaryActionLabel: 'Open Letter',
-        onPrimaryAction: () => {
-          if (letter) {
-            openHistoryLetter(letter);
-          } else {
-            const targetJob = allTargetOptions.find((j) => String(j.id) === res.payloadId);
-            if (targetJob) {
-              setIsBlankMode(false);
-              setSelectedLetterDocId(null);
-              setActiveStudioJob(targetJob);
-            }
-          }
-          setActivePreview(null);
-        },
-      });
-      return;
-    }
-    if (res.kind === 'job') {
-      const targetJob = allTargetOptions.find((j) => String(j.id) === res.payloadId);
-      if (!targetJob) return;
-      const je = evaluateAllPersonas(targetJob, profile).best;
-      setActivePreview({
-        kind: 'job',
-        id: res.id,
-        title: cleanTargetJobTitle(targetJob.title),
-        subtitle: `${cleanCompanyName(targetJob.company_name)} · ${targetJob.location}`,
-        fitScore: je.overallScore,
-        summary: targetJob.raw_description,
-        bullets: targetJob.responsibilities,
-        matchedSkills: je.matchedSkills,
-        missingSkills: je.missingSkills,
-        primaryActionLabel: 'Draft New Letter for Role',
-        onPrimaryAction: () => {
-          void handleCreateFromQuickRole(targetJob);
-          setActivePreview(null);
-        },
-      });
-    }
-  };
-
-  const handleSelectResource = (res: AiResourceItem) => {
-    if (res.kind === 'cv') {
-      setSelectedCvForJob(displayJob.id, res.payloadId);
-      pushToast(`Attached ${res.title} to your outreach card.`, { variant: 'success' });
-      return;
-    }
-    if (res.kind === 'letter') {
-      const letter = historyLetters.find((c) => String(c.job_id) === res.payloadId);
-      if (letter) {
-        openHistoryLetter(letter);
-        pushToast(`Opened letter for ${cleanCompanyName(letter.company_name || 'Target')}.`);
-        return;
-      }
-    }
-    if (res.kind === 'letter' || res.kind === 'job') {
-      const targetJob = allTargetOptions.find((j) => String(j.id) === res.payloadId);
-      if (targetJob) {
-        setIsBlankMode(false);
-        const existingMatch = historyLetters.find((c) => c.job_id === targetJob.id);
-        setSelectedLetterDocId(existingMatch?.doc_id || null);
-        setActiveStudioJob(targetJob);
-        pushToast(`Switched target role to ${cleanCompanyName(targetJob.company_name)}.`);
-      }
-    }
-  };
-
-  const handleConfirmAction = (actionId: string) => {
-    const msg = messages.find((m) => m.actionCard?.id === actionId);
-    const card = msg?.actionCard;
-    if (!card) return;
-    const payload = card.payload || {};
-    if (card.actionType === 'pipeline_stage') {
-      const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
-      const letterPayload: CoverLetterItem = {
-        doc_id: activeLetter?.doc_id || `cl_${Date.now()}`,
-        job_id: displayJob.id > 0 ? displayJob.id : null,
-        company_name: company,
-        job_title: role,
-        recipient_email: toEmail || null,
-        source_label: activeLetter?.source_label || 'Outreach Composer',
-        subject_line: subjectLine,
-        body_markdown: paragraphs.join('\n\n'),
-        created_at: activeLetter?.created_at || new Date().toISOString(),
-      };
-      addToPipeline(displayJob, nextStatus, toEmail || null, {
-        tailoredCvDocId: selectedCvId !== 'none' && selectedCvId !== 'base' ? selectedCvId : null,
-        coverLetter: letterPayload,
-        silent: true,
-      });
-      pushToast(`Pipeline updated: ${company} marked ${nextStatus}.`, { variant: 'success' });
-    } else if (card.actionType === 'save_interest') {
-      const jid = payload.jobId ?? payload.legacyJobId;
-      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || displayJob;
-      addToInterest(target);
-      pushToast(`Saved ${target.company_name} to Interest List.`, { variant: 'success' });
-    } else if (card.actionType === 'hide_job') {
-      const jid = payload.jobId ?? payload.legacyJobId;
-      const target = radarJobs.find((j) => String(j.id) === String(jid) || String(j.server_id || '') === String(jid)) || displayJob;
-      hideJob(target.id);
-    } else if (card.actionType === 'switch_persona' && payload.persona_id) {
-      void setPrimaryPersona(String(payload.persona_id));
-    } else if (card.actionType === 'trigger_radar_sweep') {
-      void runLiveSweep(String(payload.query || 'AI & Data Science'));
-    } else if ((card.actionType === 'navigate' || card.actionType === 'start_tailor_cv') && payload.route) {
-      navigateTo(String(payload.route));
-    }
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.actionCard?.id === actionId ? { ...m, actionCard: { ...m.actionCard, status: 'confirmed' } } : m
-      )
-    );
-    if (getAccessToken()) {
-      void AgentAPI.confirmAction(actionId, true).catch(() => {});
-    }
-  };
-
-  const handleAuditAction = (aud: AiAuditItem) => {
-    if (aud.actionType === 'open_followup' || aud.actionType === 'open_letter') {
-      const targetJob =
-        pipelineItems.find((p) => String(p.job.id) === aud.payloadId)?.job ||
-        allTargetOptions.find((j) => String(j.id) === aud.payloadId);
-      if (targetJob) {
-        const match = historyLetters.find((c) => c.job_id === targetJob.id);
-        setIsBlankMode(false);
-        setSelectedLetterDocId(match?.doc_id || null);
-        openJobInCoverLetters(targetJob, {
-          mode: aud.actionType === 'open_followup' ? 'followup' : 'pitch',
-        });
-      }
-      return;
-    }
-    if (aud.actionType === 'inject_text' && aud.payloadId) {
-      setFocusedAnchor({ id: 'para-1', label: `Paragraph 2 · Bridge ${aud.payloadId}` });
-      setParagraphs((prev) =>
-        prev.map((p, i) =>
-          i === 1 && !p.toLowerCase().includes(aud.payloadId!.toLowerCase())
-            ? `${p.replace(/\.$/, '')}, building adjacent strength toward ${aud.payloadId}.`
-            : p
-        )
-      );
-      pushToast(`Inserted ${aud.payloadId} bridge into opening paragraph.`);
-    }
-  };
-
   const handleGenerateFromBrief = () => {
     const unlocked = isJobUnlocked(displayJob.id, 'cl');
     requestCreditAction({
@@ -859,174 +582,71 @@ export const CoverLetterStudioPage: React.FC = () => {
     });
   };
 
-  const agentThreadRef = useRef<Record<string, string>>({});
-
-  const handleSendCoachMessage = async (prompt: string, mode: string) => {
-    setMessages((prev) => [...prev, { id: `clu_${Date.now()}`, role: 'user', text: prompt }]);
-    setIsStreaming(true);
-
-    if (getAccessToken()) {
-      const assistantId = `cla_${Date.now()}`;
-      try {
-        const key = String(displayJob.id);
-        let threadId = agentThreadRef.current[key];
-        if (!threadId) {
-          const th = await AgentAPI.createThread({
-            surface: 'cover_letter',
-            job_id: resolveServerJobId(displayJob.id, displayJob.server_id),
-            doc_id: activeLetter?.doc_id,
-            title: `${company} — Cover Letter`,
-          });
-          threadId = th.id;
-          agentThreadRef.current[key] = threadId;
-        }
-        setMessages((prev) => [...prev, { id: assistantId, role: 'assistant', text: '' }]);
-        await AgentAPI.streamMessage(
-          threadId,
-          {
-            prompt,
-            mode,
-            focused_anchor: focusedAnchor,
-            job_id: resolveServerJobId(displayJob.id, displayJob.server_id),
-            doc_id: activeLetter?.doc_id,
-          },
-          {
-            onThinkingStep: (step) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, thinkingSummary: step } : m))
-              ),
-            onTextDelta: (delta) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, text: `${m.text}${delta}` } : m))
-              ),
-            onProposalCard: (proposal) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, proposal } : m))
-              ),
-            onActionCard: (actionCard) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, actionCard } : m))
-              ),
-            onNavigationCard: (navigationCard) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, navigationCard } : m))
-              );
-              if (navigationCard.autoRedirect && currentPath !== navigationCard.route) {
-                const prev = currentPath;
-                navigateTo(navigationCard.route);
-                pushToast(`Navigated to ${navigationCard.label}.`, {
-                  variant: 'info',
-                  undoLabel: 'Stay Back',
-                  onUndo: () => navigateTo(prev),
-                });
-              }
-            },
-            onResourceList: (resources) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, resources } : m))
-              ),
-            onAuditSummary: (audit) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, audit } : m))
-              ),
-            onQuickReplies: (quickReplies) =>
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, quickReplies } : m))
-              ),
-          }
-        );
-        setIsStreaming(false);
-        return;
-      } catch {
-        setMessages((prev) => prev.filter((m) => m.id !== assistantId));
-      }
-    }
-
-    const workspaceReply = buildWorkspaceCoachReply({
-      prompt,
-      surface: 'cover-letter',
-      activeJob: displayJob,
-      profile,
-      tailoredDocs,
-      coverLetters: historyLetters,
-      radarJobs,
-      pipelineItems,
-    });
-
-    const anchorId = focusedAnchor?.id || 'para-1';
-    const pIdx = Number(anchorId.replace('para-', '')) || 1;
-    const oldTxt = paragraphs[pIdx] || paragraphs[0];
-
-    setTimeout(() => {
-      if (workspaceReply) {
-        setMessages((prev) => [...prev, workspaceReply]);
-        setIsStreaming(false);
-        return;
-      }
-      const nextTxt = buildCoverLetterRewrite(
-        oldTxt,
-        mode,
-        tone,
-        company,
-        role,
-        displayJob.parsed_skills
-      );
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `cla_${Date.now()}`,
-          role: 'assistant',
-          text: `Updated paragraph ${pIdx + 1} from your Master Profile:`,
-          proposal: {
-            id: `clp_${Date.now()}`,
-            targetAnchorId: anchorId,
-            targetLabel: focusedAnchor?.label || `Paragraph ${pIdx + 1}`,
-            oldText: oldTxt,
-            newText: nextTxt,
-            status: 'pending',
-          },
-        },
-      ]);
-      setIsStreaming(false);
-    }, 360);
-  };
-
-  const handleUndoProposal = (propId: string) => {
-    const prop = messages.find((m) => m.proposal?.id === propId)?.proposal;
-    if (!prop) return;
+  const handleUndoProposal = (prop: AiProposalItem) => {
     const pIdx = Number(prop.targetAnchorId.replace('para-', '')) || 1;
     setParagraphs((prev) => prev.map((x, i) => (i === pIdx ? prop.oldText : x)));
-    setMessages((prev) =>
-      prev.map((m) => (m.proposal?.id === propId ? { ...m, proposal: { ...m.proposal, status: 'pending' } } : m))
-    );
     pushToast('Reverted proposal change.');
   };
 
-  const applyProposal = (propId: string) => {
-    const prop = messages.find((m) => m.proposal?.id === propId)?.proposal;
-    if (!prop) return;
+  const applyProposal = (prop: AiProposalItem) => {
     const pIdx = Number(prop.targetAnchorId.replace('para-', '')) || 1;
     setParagraphs((prev) => prev.map((p, i) => (i === pIdx ? prop.newText : p)));
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.proposal?.id === propId ? { ...m, proposal: { ...m.proposal, status: 'applied' } } : m
-      )
-    );
     setAppliedAnchorId(prop.targetAnchorId);
     setFitPulse(true);
     if (appliedTimerRef.current) window.clearTimeout(appliedTimerRef.current);
     if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
     appliedTimerRef.current = window.setTimeout(() => setAppliedAnchorId(null), 1100);
     pulseTimerRef.current = window.setTimeout(() => setFitPulse(false), 700);
-    if (getAccessToken()) {
-      void AgentAPI.resolveProposal(propId, 'apply').catch(() => {});
-    }
-    pushToast('Applied edit to outreach pitch.', {
-      variant: 'success',
-      undoLabel: 'Undo',
-      onUndo: () => handleUndoProposal(propId),
-    });
+    pushToast('Applied edit to outreach pitch.', { variant: 'success' });
   };
+
+  const handleLocateAnchor = (id: string) => {
+    setHighlightedAnchor(id);
+    setTimeout(() => {
+      anchorRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
+    setTimeout(() => setHighlightedAnchor(null), 1600);
+  };
+
+  const bridgeRef = useRef({
+    apply: applyProposal,
+    undo: handleUndoProposal,
+    locate: handleLocateAnchor,
+    hover: setHighlightedAnchor,
+    clearFocus: () => setFocusedAnchor(null),
+  });
+  useEffect(() => {
+    bridgeRef.current = {
+      apply: applyProposal,
+      undo: handleUndoProposal,
+      locate: handleLocateAnchor,
+      hover: setHighlightedAnchor,
+      clearFocus: () => setFocusedAnchor(null),
+    };
+  });
+
+  const resolvedJobId = resolveServerJobId(displayJob.id, displayJob.server_id);
+  const resolvedLetterId = activeLetter?.doc_id;
+
+  useEffect(() => {
+    setCoachPageBridge({
+      surface: 'cover_letter',
+      contextLabel: showBlankDropCanvas ? 'Cover Letter · New Letter' : `Cover Letter · ${company}`,
+      jobId: showBlankDropCanvas ? undefined : resolvedJobId,
+      docId: showBlankDropCanvas ? undefined : resolvedLetterId,
+      focusedAnchor,
+      onClearFocusedAnchor: () => bridgeRef.current.clearFocus(),
+      onApplyProposal: (prop) => bridgeRef.current.apply(prop),
+      onUndoProposal: (prop) => bridgeRef.current.undo(prop),
+      onHoverProposal: (anchorId) => bridgeRef.current.hover(anchorId),
+      onLocateAnchor: (anchorId) => bridgeRef.current.locate(anchorId),
+      starterPrompts: showBlankDropCanvas
+        ? ['Show my available CVs', 'Check pipeline follow-ups', 'Show matching jobs']
+        : ['Sharpen opening', 'Show my available CVs', 'Check pipeline follow-ups'],
+      modes: ['Surgical', 'Executive', 'Metrics+'],
+    });
+    return () => setCoachPageBridge(null);
+  }, [showBlankDropCanvas, company, resolvedJobId, resolvedLetterId, focusedAnchor, setCoachPageBridge]);
 
   const downloadAttachedCv = async () => {
     if (selectedCvId === 'none') return;
@@ -1234,8 +854,7 @@ export const CoverLetterStudioPage: React.FC = () => {
         setToOverrides((prev) => ({ ...prev, [newDoc.doc_id]: finalRecipient }));
       }
 
-      const targetThreadKey = threadScope === 'workspace' ? 'workspace_global' : `job_${targetJob.id}`;
-      updateCoachThread(targetThreadKey, [], (curr) => [
+      updateCoachThread('workspace_global', [], (curr) => [
         ...curr,
         {
           id: `drop_sync_${Date.now()}`,
@@ -1733,7 +1352,7 @@ export const CoverLetterStudioPage: React.FC = () => {
                         type="button"
                         className="t-microbar-btn"
                         onClick={() => {
-                          setCoachCollapsed(false);
+                          setIsAgentDrawerOpen(true);
                           setFocusedAnchor({ id: anchorId, label: `Paragraph ${idx + 1}` });
                         }}
                       >
@@ -2137,106 +1756,18 @@ export const CoverLetterStudioPage: React.FC = () => {
         )}
       </div>
 
-      {coachCollapsed && (
+      {!isAgentDrawerOpen && (
         <div className="t-atelier-coach-reopen">
           <button
             type="button"
             className="t-atelier-export-btn"
-            onClick={() => setCoachCollapsed(false)}
+            onClick={() => setIsAgentDrawerOpen(true)}
           >
             <TailoredIcon name="chat" size={14} color="var(--ink)" />
-            <span>Open Coach</span>
+            <span>Open Tailored Coach</span>
           </button>
         </div>
       )}
-    </div>
-  );
-
-  const coachPane = (
-    <div className={`t-atelier-coach-float-wrap ${swapSides ? 't-atelier-coach-float-wrap--left' : ''}`}>
-      <CalmAiCoachSidecar
-        variant="atelier"
-        title="Atelier Coach"
-        groundedContextLabel={showBlankDropCanvas ? 'New Letter' : threadScope === 'workspace' ? 'All Workspace' : company}
-        threadScope={threadScope}
-        onChangeThreadScope={setThreadScope}
-        enableWorkspaceMentions
-        messages={messages}
-        isStreaming={isStreaming}
-        focusedAnchor={focusedAnchor}
-        onClearFocusedAnchor={() => setFocusedAnchor(null)}
-        onSendMessage={handleSendCoachMessage}
-        onStopStreaming={() => setIsStreaming(false)}
-        onApplyProposal={applyProposal}
-        onSkipProposal={(id) =>
-          setMessages((prev) =>
-            prev.map((m) => (m.proposal?.id === id ? { ...m, proposal: { ...m.proposal, status: 'skipped' } } : m))
-          )
-        }
-        onUndoProposal={handleUndoProposal}
-        onRefineProposal={(id, instr) => {
-          setMessages((prev) =>
-            prev.map((m) => {
-              if (m.proposal?.id !== id) return m;
-              const refinedText = instr.toLowerCase().includes('short')
-                ? `${m.proposal.newText.split(',')[0]}.`
-                : `${m.proposal.newText.replace(/\.$/, '')} (${instr.trim()}).`;
-              return {
-                ...m,
-                proposal: {
-                  ...m.proposal,
-                  newText: refinedText,
-                  status: 'pending',
-                },
-              };
-            })
-          );
-          pushToast('Refined proposal in-place.');
-        }}
-        onHoverProposal={setHighlightedAnchor}
-        onLocateAnchor={(id) => {
-          setHighlightedAnchor(id);
-          setTimeout(() => {
-            anchorRefs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }, 40);
-          setTimeout(() => setHighlightedAnchor(null), 1600);
-        }}
-        onPreviewResource={handlePreviewResource}
-        onSelectResource={handleSelectResource}
-        onConfirmAction={handleConfirmAction}
-        onCancelAction={(actionId) =>
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.actionCard?.id === actionId
-                ? { ...m, actionCard: { ...m.actionCard, status: 'cancelled' } }
-                : m
-            )
-          )
-        }
-        onAuditAction={handleAuditAction}
-        onNavigate={(card) => navigateTo(card.route)}
-        onSwapSide={() => setSwapSides((s) => !s)}
-        onCollapse={() => setCoachCollapsed(true)}
-        onNewThread={() =>
-          resetCoachThread(threadKey, [
-            {
-              id: `cl_rst_${Date.now()}`,
-              role: 'assistant',
-              text: showBlankDropCanvas
-                ? 'Ready for a fresh tailored letter. Drop anything on the left or ask me about @Saved CVs.'
-                : `Clean thread ready for ${company}. Ask to refine copy, list @Saved CVs, or check @Pipeline.`,
-            },
-          ])
-        }
-        starterPrompts={
-          showBlankDropCanvas
-            ? ['Show my available CVs', 'Check pipeline follow-ups', 'Show matching jobs']
-            : ['Sharpen opening', 'Show my available CVs', 'Check pipeline follow-ups']
-        }
-        modes={['Tone Refine', 'Condense', 'Hook Swap', 'Check Claim']}
-        mode={coachMode}
-        onChangeMode={setCoachMode}
-      />
     </div>
   );
 
@@ -2586,20 +2117,9 @@ export const CoverLetterStudioPage: React.FC = () => {
         <AtelierFrenchCurveBackdrop />
         {historyPanel}
         <div style={{ position: 'relative', zIndex: 1, flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
-          {coachCollapsed ? (
-            <div style={{ position: 'relative', zIndex: 1, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
-              {letterPane}
-            </div>
-          ) : (
-            <ResizableSplitPane
-              storageKey={swapSides ? 'cl_studio_v4_swapped' : 'cl_studio_v4_main'}
-              defaultLeftPct={swapSides ? 36 : 64}
-              minLeftPx={swapSides ? 336 : 420}
-              minRightPx={swapSides ? 420 : 336}
-              left={swapSides ? coachPane : letterPane}
-              right={swapSides ? letterPane : coachPane}
-            />
-          )}
+          <div style={{ position: 'relative', zIndex: 1, flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex' }}>
+            {letterPane}
+          </div>
         </div>
       </div>
     </div>

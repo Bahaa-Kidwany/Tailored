@@ -43,6 +43,7 @@ export const AtelierSidebar: React.FC = () => {
     setIsIdentityDrawerOpen,
     setIsCommandPaletteOpen,
     setIsNotificationsDrawerOpen,
+    isAgentDrawerOpen,
     setIsAgentDrawerOpen,
     setIsShortcutsHelpOpen,
     signOut,
@@ -275,19 +276,24 @@ export const AtelierSidebar: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setIsAgentDrawerOpen(true)}
-            className="t-sidebar-item"
+            onClick={() => setIsAgentDrawerOpen(!isAgentDrawerOpen)}
+            aria-pressed={isAgentDrawerOpen}
+            className={`t-sidebar-item ${isAgentDrawerOpen ? 't-sidebar-item--active' : ''}`}
             title={
               collapsed
                 ? dir === 'rtl'
                   ? 'المساعد الذكي (Ctrl+J)'
-                  : 'Workspace AI Coach (Ctrl+J)'
+                  : 'Tailored Coach (Ctrl+J)'
                 : undefined
             }
           >
             <span className="t-sidebar-item-left">
-              <TailoredIcon name="chat" size={16} color="var(--thread)" />
-              {!collapsed && <span>{dir === 'rtl' ? 'المساعد الذكي' : 'AI Coach'}</span>}
+              <TailoredIcon
+                name="chat"
+                size={16}
+                color={isAgentDrawerOpen ? 'var(--paper)' : 'var(--thread)'}
+              />
+              {!collapsed && <span>{dir === 'rtl' ? 'المساعد الذكي' : 'Tailored Coach'}</span>}
             </span>
             {!collapsed && (
               <span className="t-sidebar-badge t-mono" style={{ fontSize: 10 }}>
