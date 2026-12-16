@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import UUID, uuid4
 
 import clickhouse_connect
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from tailored_kit import (
@@ -22,8 +23,9 @@ from tailored_kit import (
     audit_feature,
     create_service_app,
     require_admin,
+    require_internal_service,
 )
-from tailored_kit.auth.jwks_client import JWKSClient
+from tailored_kit.auth.jwks_client import JWKSClient, verify_identity_headers
 from tailored_kit.feature_context import get_current_feature_key
 from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
@@ -53,18 +55,23 @@ class TelemetrySettings(ServiceSettings):
 settings = TelemetrySettings()
 
 
+MAX_TELEMETRY_BODY_BYTES = 262_144  # 256 KB
+MAX_PROPERTIES_KEYS = 32
+MAX_PROPERTIES_JSON_BYTES = 4096
+
+
 class TelemetryEventItem(BaseModel):
-    event_id: str = Field(default_factory=lambda: str(uuid4()))
+    event_id: str = Field(default_factory=lambda: str(uuid4()), max_length=64)
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    session_id: str = Field(default_factory=lambda: str(uuid4()))
-    feature_key: str
-    event_name: str
-    route: str = "/"
-    persona_track: str = "unknown"
-    job_id: Optional[str] = None
-    doc_id: Optional[str] = None
-    duration_ms: int = 0
-    scroll_depth_pct: int = 0
+    session_id: str = Field(default_factory=lambda: str(uuid4()), max_length=64)
+    feature_key: str = Field(..., min_length=1, max_length=96)
+    event_name: str = Field(..., min_length=1, max_length=96)
+    route: str = Field(default="/", max_length=256)
+    persona_track: str = Field(default="unknown", max_length=48)
+    job_id: Optional[str] = Field(default=None, max_length=64)
+    doc_id: Optional[str] = Field(default=None, max_length=128)
+    duration_ms: int = Field(default=0, ge=0, le=86_400_000)
+    scroll_depth_pct: int = Field(default=0, ge=0, le=100)
     numeric_value: float = 0.0
     properties: Dict[str, Any] = Field(default_factory=dict)
 
@@ -74,7 +81,23 @@ class TelemetryBatchRequest(BaseModel):
 
 
 def _scrub_properties(raw: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in raw.items() if k.lower() not in FORBIDDEN_PII_KEYS}
+    out: Dict[str, Any] = {}
+    for k, v in raw.items():
+        if k.lower() in FORBIDDEN_PII_KEYS:
+            continue
+        if len(out) >= MAX_PROPERTIES_KEYS:
+            break
+        candidate = {**out, k: v}
+        try:
+            encoded = json.dumps(candidate, ensure_ascii=False).encode("utf-8")
+        except Exception:
+            continue
+        if len(encoded) > MAX_PROPERTIES_JSON_BYTES:
+            if not out:
+                return {}
+            break
+        out = candidate
+    return out
 
 
 def _fixed(value: Optional[str], length: int, fill: str = "0") -> str:
@@ -168,8 +191,8 @@ def _to_analytics_row(envelope: EventEnvelope) -> List[Any]:
         str(p.get("persona_track") or "unknown"),
         job_uuid,
         p.get("doc_id"),
-        int(p.get("duration_ms") or 0),
-        int(p.get("scroll_depth_pct") or 0),
+        int(max(0, min(int(p.get("duration_ms") or 0), 4_294_967_295))),
+        int(max(0, min(int(p.get("scroll_depth_pct") or 0), 100))),
         float(p.get("numeric_value") or 0.0),
         json.dumps(p.get("properties") or {}, ensure_ascii=False),
     ]
@@ -283,15 +306,25 @@ def _ensure_topic_table() -> None:
 class _ClickHouseBatchWriter:
     """Async micro-batcher reducing ClickHouse insert overhead across high-rate streams."""
 
-    def __init__(self, flush_interval_s: float = 0.4, max_batch: int = 100) -> None:
+    def __init__(
+        self,
+        flush_interval_s: float = 2.0,
+        max_batch: int = 1000,
+        max_buffer_size: int = 20_000,
+        dlq_producer: Optional[RedpandaProducer] = None,
+    ) -> None:
         self.flush_interval_s = flush_interval_s
         self.max_batch = max_batch
+        self.max_buffer_size = max(1, max_buffer_size)
+        self.dlq_producer = dlq_producer
         self._audit_buf: List[List[Any]] = []
         self._analytics_buf: List[List[Any]] = []
         self._topic_buf: List[List[Any]] = []
+        self._overflow_dlq: List[Tuple[str, List[List[Any]]]] = []
         self._lock = asyncio.Lock()
         self._task: Optional[asyncio.Task[None]] = None
         self._stop = False
+        self._ch_client: Any = None
 
     def start(self) -> None:
         self._stop = False
@@ -305,29 +338,74 @@ class _ClickHouseBatchWriter:
                 await self._task
             except asyncio.CancelledError:
                 pass
-        await self.flush()
+        try:
+            await self.flush()
+        except Exception as exc:
+            logger.warning("Final ClickHouse flush failed during shutdown: %s", exc)
+        finally:
+            await asyncio.to_thread(self._close_client)
+
+    def _append_bounded(self, buf: List[List[Any]], row: List[Any], label: str) -> bool:
+        if len(buf) >= self.max_buffer_size:
+            drop_count = max(1, len(buf) - self.max_buffer_size + 1)
+            dropped_rows = buf[:drop_count]
+            del buf[:drop_count]
+            self._overflow_dlq.append((label, dropped_rows))
+            logger.warning("ClickHouse %s buffer full (%s); routing %s row(s) to DLQ", label, self.max_buffer_size, drop_count)
+        buf.append(row)
+        return len(buf) >= self.max_batch
+
+    def _requeue_bounded(self, buf: List[List[Any]], failed_rows: List[List[Any]], label: str) -> None:
+        if not failed_rows:
+            return
+        combined = failed_rows + buf
+        if len(combined) > self.max_buffer_size:
+            dropped = len(combined) - self.max_buffer_size
+            dropped_rows = combined[:dropped]
+            combined = combined[-self.max_buffer_size:]
+            self._overflow_dlq.append((label, dropped_rows))
+            logger.warning("ClickHouse %s buffer overflow on requeue; routing %s row(s) to DLQ", label, dropped)
+        buf[:] = combined
+
+    async def _drain_overflow_to_dlq(self) -> None:
+        async with self._lock:
+            pending = self._overflow_dlq[:]
+            self._overflow_dlq.clear()
+        if not pending or not self.dlq_producer or not self.dlq_producer.is_ready:
+            return
+        for label, rows in pending:
+            try:
+                await self.dlq_producer.publish(
+                    "telemetry.clickhouse.dlq",
+                    EventEnvelope(
+                        event_type="clickhouse.buffer.overflow",
+                        producer_service=settings.service_name,
+                        aggregate_type="clickhouse_batch",
+                        aggregate_id=label,
+                        payload={"stream": label, "row_count": len(rows), "rows": rows[:100]},
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Failed publishing ClickHouse overflow to DLQ: %s", exc)
 
     async def enqueue_audit(self, env: EventEnvelope) -> None:
-        flush_now = False
         async with self._lock:
-            self._audit_buf.append(_to_audit_row(env))
-            flush_now = len(self._audit_buf) >= self.max_batch
+            flush_now = self._append_bounded(self._audit_buf, _to_audit_row(env), "audit")
+        await self._drain_overflow_to_dlq()
         if flush_now:
             await self.flush()
 
     async def enqueue_analytics(self, env: EventEnvelope) -> None:
-        flush_now = False
         async with self._lock:
-            self._analytics_buf.append(_to_analytics_row(env))
-            flush_now = len(self._analytics_buf) >= self.max_batch
+            flush_now = self._append_bounded(self._analytics_buf, _to_analytics_row(env), "analytics")
+        await self._drain_overflow_to_dlq()
         if flush_now:
             await self.flush()
 
     async def enqueue_topic(self, env: EventEnvelope) -> None:
-        flush_now = False
         async with self._lock:
-            self._topic_buf.append(_to_topic_row(env))
-            flush_now = len(self._topic_buf) >= self.max_batch
+            flush_now = self._append_bounded(self._topic_buf, _to_topic_row(env), "topic")
+        await self._drain_overflow_to_dlq()
         if flush_now:
             await self.flush()
 
@@ -341,32 +419,49 @@ class _ClickHouseBatchWriter:
             self._topic_buf.clear()
         if not audit_batch and not analytics_batch and not topic_batch:
             return
-        await asyncio.to_thread(self._write_batches, audit_batch, analytics_batch, topic_batch)
+        try:
+            await asyncio.to_thread(self._write_batches, audit_batch, analytics_batch, topic_batch)
+        except Exception:
+            async with self._lock:
+                self._requeue_bounded(self._audit_buf, audit_batch, "audit")
+                self._requeue_bounded(self._analytics_buf, analytics_batch, "analytics")
+                self._requeue_bounded(self._topic_buf, topic_batch, "topic")
+            raise
 
-    @staticmethod
+    def _close_client(self) -> None:
+        if self._ch_client is not None:
+            try:
+                self._ch_client.close()
+            except Exception:
+                pass
+            self._ch_client = None
+
     def _write_batches(
+        self,
         audit_batch: List[List[Any]],
         analytics_batch: List[List[Any]],
         topic_batch: Optional[List[List[Any]]] = None,
     ) -> None:
-        client = _get_ch_client()
+        if self._ch_client is None:
+            self._ch_client = _get_ch_client()
         try:
             if audit_batch:
-                client.insert("tailored_audit.feature_audit_logs", audit_batch, column_names=AUDIT_COLUMNS)
+                self._ch_client.insert("tailored_audit.feature_audit_logs", audit_batch, column_names=AUDIT_COLUMNS)
             if analytics_batch:
-                client.insert(
+                self._ch_client.insert(
                     "tailored_analytics.user_behavior_events",
                     analytics_batch,
                     column_names=ANALYTICS_COLUMNS,
                 )
             if topic_batch:
-                client.insert(
+                self._ch_client.insert(
                     "tailored_analytics.ai_topic_logs",
                     topic_batch,
                     column_names=TOPIC_COLUMNS,
                 )
-        finally:
-            client.close()
+        except Exception:
+            self._close_client()
+            raise
 
     async def _loop(self) -> None:
         while not self._stop:
@@ -506,7 +601,12 @@ async def lifespan(app: FastAPI):
     app.state.redpanda_producer = producer
     app.state.jwks_client = JWKSClient(f"{settings.auth_service_url}/.well-known/jwks.json")
 
-    writer = _ClickHouseBatchWriter(flush_interval_s=0.4, max_batch=100)
+    writer = _ClickHouseBatchWriter(
+        flush_interval_s=2.0,
+        max_batch=1000,
+        max_buffer_size=20_000,
+        dlq_producer=producer,
+    )
     writer.start()
 
     async def on_audit(env: EventEnvelope) -> None:
@@ -532,6 +632,8 @@ async def lifespan(app: FastAPI):
         group_id="clickhouse-analytics-cg",
         handler=on_analytics,
         dlq_producer=producer,
+        commit_batch_size=50,
+        commit_interval_s=2.0,
     )
     ai_topic_consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,
@@ -566,23 +668,70 @@ app = create_service_app(
 )
 
 
+_MEM_TELEMETRY_RL: Dict[str, Tuple[int, float]] = {}
+
+
+def _enforce_telemetry_rate_limit(request: Request, limit: int = 120, window_s: int = 60) -> None:
+    ip = request.client.host if request.client else "unknown"
+    key = f"rl:telemetry:{ip}"
+    now = time.time()
+    cnt, exp = _MEM_TELEMETRY_RL.get(key, (0, now + window_s))
+    if now > exp:
+        cnt, exp = 0, now + window_s
+    cnt += 1
+    _MEM_TELEMETRY_RL[key] = (cnt, exp)
+    if cnt > limit:
+        raise HTTPException(status_code=429, detail="Telemetry rate limit exceeded")
+
+
 @app.post("/api/v1/telemetry/events", status_code=status.HTTP_202_ACCEPTED)
 async def ingest_telemetry_events(payload: TelemetryBatchRequest, request: Request) -> Dict[str, Any]:
-    trace_id, span_id = get_current_trace_context()
-    anon_id = request.headers.get("X-Analytics-Anon-Id") or str(UUID(int=0))
-    user_id = request.headers.get("X-User-Id")
-    auth_header = request.headers.get("Authorization", "")
-    if not user_id and auth_header.lower().startswith("bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
+    _enforce_telemetry_rate_limit(request)
+    content_length = request.headers.get("Content-Length")
+    if content_length:
         try:
-            claims = await request.app.state.jwks_client.verify_token(token)
-            user_id = str(claims.get("sub") or "") or None
-            anon_id = str(claims.get("anon_id") or anon_id)
-        except Exception:
+            if int(content_length) > MAX_TELEMETRY_BODY_BYTES:
+                raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Telemetry batch too large")
+        except ValueError:
             pass
-    producer: RedpandaProducer = request.app.state.redpanda_producer
 
-    published = 0
+    producer: Optional[RedpandaProducer] = getattr(request.app.state, "redpanda_producer", None)
+    if producer is None or not producer.is_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telemetry ingestion temporarily unavailable",
+        )
+
+    trace_id, span_id = get_current_trace_context()
+    zero_anon = str(UUID(int=0))
+    anon_id = zero_anon
+    user_id: Optional[str] = None
+
+    hdr_uid = request.headers.get("X-User-Id")
+    hdr_anon = request.headers.get("X-Analytics-Anon-Id") or ""
+    if verify_identity_headers(
+        secret=settings.internal_hmac_secret,
+        user_id=hdr_uid,
+        session_id=request.headers.get("X-Session-Id", ""),
+        analytics_anon_id=hdr_anon,
+        role=request.headers.get("X-User-Role", "user"),
+        ts_raw=request.headers.get("X-Identity-Ts"),
+        signature=request.headers.get("X-Identity-Sig"),
+    ):
+        user_id = hdr_uid
+        anon_id = hdr_anon or zero_anon
+    else:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header.split(" ", 1)[1].strip()
+            try:
+                claims = await request.app.state.jwks_client.verify_token(token)
+                user_id = str(claims.get("sub") or "") or None
+                anon_id = str(claims.get("anon_id") or zero_anon)
+            except Exception:
+                pass
+
+    items: List[Tuple[EventEnvelope, Optional[str]]] = []
     for item in payload.events:
         envelope = EventEnvelope(
             event_id=item.event_id,
@@ -607,15 +756,18 @@ async def ingest_telemetry_events(payload: TelemetryBatchRequest, request: Reque
                 "properties": _scrub_properties(item.properties),
             },
         )
-        await producer.publish("telemetry.interactions.v1", envelope, partition_key=anon_id)
-        published += 1
+        items.append((envelope, anon_id))
 
+    published = await producer.publish_batch("telemetry.interactions.v1", items)
     return {"accepted": published, "trace_id": trace_id}
 
 
 @app.post("/internal/phase0/probe")
 @audit_feature(feature_key="system.phase0.probe", resource_type="probe", action="verify")
-async def phase0_probe(request: Request) -> Dict[str, Any]:
+async def phase0_probe(
+    request: Request,
+    _: RequestContext = Depends(require_internal_service),
+) -> Dict[str, Any]:
     trace_id, span_id = get_current_trace_context()
     feature_key = get_current_feature_key() or "system.phase0.probe"
     logger.info("Executed Phase 0 probe for feature_key=%s", feature_key)

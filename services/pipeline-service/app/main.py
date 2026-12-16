@@ -29,6 +29,7 @@ from tailored_kit import (
     require_internal_service,
     require_user,
 )
+from tailored_kit.outbox.model import is_event_processed, mark_event_processed
 from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
 from app.models import InterviewRoundNoteDB, OutreachDispatchDB, PipelineItemDB, utc_now
@@ -160,9 +161,16 @@ async def lifespan(app: FastAPI):
 
     async def on_identity_event(env: EventEnvelope) -> None:
         if env.event_type == "user.erasure.requested":
+            with Session(engine) as session:
+                if env.event_id and is_event_processed(session, env.event_id, ProcessedEvent):
+                    return
             uid = env.payload.get("user_id") or env.actor.user_id
             if uid:
                 _delete_user_pipeline(uid)
+            if env.event_id:
+                with Session(engine) as session:
+                    mark_event_processed(session, env.event_id, "pipeline-erasure-cg", ProcessedEvent)
+                    session.commit()
 
     consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,

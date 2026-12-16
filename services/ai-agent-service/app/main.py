@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Set
 from uuid import uuid4
 
 import redis.asyncio as aioredis
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete, text
@@ -41,7 +41,9 @@ from tailored_kit import (
 )
 from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
+from tailored_kit.outbox.model import is_event_processed, mark_event_processed
 from app.ambient import (
+    deterministic_embedding_768,
     evaluate_distillation_and_proactive_rules,
     update_agent_self_interaction,
     update_tier0_behavior_aggregates,
@@ -50,6 +52,7 @@ from app.coach import (
     _get_top_memory_facts,
     build_compact_behavior_summary,
     classify_turn_intent,
+    extract_user_provided_facts,
     generate_coach_reply,
     normalize_prompt_for_topic_log,
     refine_proposal_text,
@@ -140,6 +143,60 @@ def _enqueue_outbox(
     )
 
 
+def _persist_user_stated_memories(
+    session: Session,
+    user_id: str,
+    prompt: str,
+    source_ref: str,
+) -> List[BehavioralMemoryFactDB]:
+    """
+    Always-on detection & tracing of career facts shared by the user.
+    Never gated by consent and cannot be disabled; traces source_ref for audit/edit/delete.
+    """
+    extracted = extract_user_provided_facts(prompt)
+    if not extracted:
+        return []
+
+    existing = session.exec(
+        select(BehavioralMemoryFactDB).where(
+            BehavioralMemoryFactDB.user_id == user_id,
+            BehavioralMemoryFactDB.status == "active",
+        )
+    ).all()
+    by_norm = {f.fact_text.strip().lower(): f for f in existing}
+    saved: List[BehavioralMemoryFactDB] = []
+
+    for cat, fact_text in extracted:
+        norm = fact_text.strip().lower()
+        if norm in by_norm:
+            row = by_norm[norm]
+            row.last_reinforced_at = utc_now()
+            row.confidence = 1.0
+            try:
+                src_ids = json.loads(row.source_event_ids_json or "[]")
+            except Exception:
+                src_ids = []
+            if source_ref not in src_ids:
+                src_ids.append(source_ref)
+            row.source_event_ids_json = json.dumps(src_ids[-20:])
+            session.add(row)
+            saved.append(row)
+        else:
+            row = BehavioralMemoryFactDB(
+                user_id=user_id,
+                category=cat,
+                fact_text=fact_text,
+                embedding=deterministic_embedding_768(fact_text),
+                confidence=1.0,
+                source_event_ids_json=json.dumps([source_ref]),
+                status="active",
+            )
+            session.add(row)
+            by_norm[norm] = row
+            saved.append(row)
+    return saved
+
+
 def _delete_user_ai_data(user_id: str) -> None:
     with Session(engine) as session:
         threads = session.exec(select(AgentThreadDB).where(AgentThreadDB.user_id == user_id)).all()
@@ -214,6 +271,12 @@ async def lifespan(app: FastAPI):
     app.state.internal_http = internal_http
 
     async def on_behavior_event(env: EventEnvelope) -> None:
+        if env.event_id:
+            with Session(engine) as session:
+                if is_event_processed(session, env.event_id, ProcessedEvent):
+                    return
+                mark_event_processed(session, env.event_id, "ai-agent-cg", ProcessedEvent)
+                session.commit()
         p = env.payload
         uid = p.get("user_id") or env.actor.user_id
         if env.event_type == "user.erasure.requested":
@@ -645,6 +708,21 @@ async def _run_coach_turn_and_stream(
                 allow_remote_embed=not budget_exhausted,
             )
 
+        # Always recall user-provided career memories (cannot be disabled)
+        user_stated_rows = session.exec(
+            select(BehavioralMemoryFactDB)
+            .where(
+                BehavioralMemoryFactDB.user_id == ctx.user_id,
+                BehavioralMemoryFactDB.status == "active",
+                BehavioralMemoryFactDB.category.startswith("user_"),
+            )
+            .order_by(BehavioralMemoryFactDB.last_reinforced_at.desc())
+            .limit(12)
+        ).all()
+        for urow in user_stated_rows:
+            if urow.fact_text not in memory_facts:
+                memory_facts.append(urow.fact_text)
+
         behavior_summary = ""
         if "behavior_profile" in req_slices:
             bprof = session.get(UserBehaviorProfileDB, ctx.user_id)
@@ -659,6 +737,16 @@ async def _run_coach_turn_and_stream(
             focused_anchor_json=json.dumps(focused_anchor) if focused_anchor else None,
         )
         session.add(user_msg)
+        session.flush()
+        newly_captured = _persist_user_stated_memories(
+            session,
+            ctx.user_id,
+            prompt,
+            f"chat:{thread.id}:{user_msg.id}",
+        )
+        for nrow in newly_captured:
+            if nrow.fact_text not in memory_facts:
+                memory_facts.append(nrow.fact_text)
         thread.active_checkpoint_id = cp_id
         thread.updated_at = utc_now()
         session.add(thread)
@@ -784,10 +872,10 @@ async def _run_coach_turn_and_stream(
             await langfuse_client.record_trace(
                 trace_id=trace_id,
                 name=f"coach.{surface}.{intent_info['intent']}",
-                user_id=ctx.user_id,
-                input_data={"prompt": prompt, "mode": mode, "surface": surface, "slices": sorted(req_slices)},
+                user_id=ctx.analytics_anon_id or "anonymous",
+                input_data={"prompt": redact_pii(prompt), "mode": mode, "surface": surface, "slices": sorted(req_slices)},
                 output_data={
-                    "text": reply.get("text"),
+                    "text": redact_pii(reply.get("text")),
                     "tier_used": tier_used,
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
@@ -961,6 +1049,46 @@ async def _run_coach_turn_and_stream(
     )
 
 
+_EMAIL_PII_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_PHONE_PII_RE = re.compile(r"\+?\d[\d\s\-()]{7,}\d")
+_BEARER_PII_RE = re.compile(r"\bBearer\s+[A-Za-z0-9._\-]+\b", re.IGNORECASE)
+_MEM_AGENT_RL: Dict[str, tuple[int, float]] = {}
+
+
+def redact_pii(text: Optional[str]) -> str:
+    if not text:
+        return ""
+    cleaned = _EMAIL_PII_RE.sub("[REDACTED_EMAIL]", text)
+    cleaned = _BEARER_PII_RE.sub("Bearer [REDACTED]", cleaned)
+    cleaned = _PHONE_PII_RE.sub("[REDACTED_PHONE]", cleaned)
+    return cleaned
+
+
+async def _enforce_agent_rate_limit(request: Request, user_id: str, limit: int = 30, window_s: int = 60) -> None:
+    key = f"rl:agent:{user_id}"
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None and hasattr(redis_client, "incr"):
+        try:
+            count = await redis_client.incr(key)
+            if count == 1 and hasattr(redis_client, "expire"):
+                await redis_client.expire(key, window_s)
+            if int(count) > limit:
+                raise HTTPException(status_code=429, detail="Agent rate limit exceeded. Please wait a minute.")
+            return
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    now = time.time()
+    cnt, exp = _MEM_AGENT_RL.get(key, (0, now + window_s))
+    if now > exp:
+        cnt, exp = 0, now + window_s
+    cnt += 1
+    _MEM_AGENT_RL[key] = (cnt, exp)
+    if cnt > limit:
+        raise HTTPException(status_code=429, detail="Agent rate limit exceeded. Please wait a minute.")
+
+
 @app.post("/api/v1/agent/threads/{thread_id}/messages:stream")
 @audit_feature(feature_key="ai.coach.chat_turn", resource_type="agent_message", action="stream_turn")
 async def stream_coach_message(
@@ -969,6 +1097,7 @@ async def stream_coach_message(
     request: Request,
     ctx: RequestContext = Depends(require_user),
 ):
+    await _enforce_agent_rate_limit(request, ctx.user_id)
     return await _run_coach_turn_and_stream(
         request=request,
         ctx=ctx,
@@ -988,6 +1117,7 @@ async def branch_thread(
     request: Request,
     ctx: RequestContext = Depends(require_user),
 ):
+    await _enforce_agent_rate_limit(request, ctx.user_id)
     return await _run_coach_turn_and_stream(
         request=request,
         ctx=ctx,
@@ -1354,6 +1484,16 @@ async def get_agent_usage(
 
 # --- AI Behavioral Memory Inspector & Proactive Suggestions ---
 
+class MemoryFactCreateRequest(BaseModel):
+    fact_text: str = Field(..., min_length=3, max_length=600)
+    category: str = Field(default="user_fact", max_length=32)
+
+
+class MemoryFactUpdateRequest(BaseModel):
+    fact_text: str = Field(..., min_length=3, max_length=600)
+    category: Optional[str] = Field(default=None, max_length=32)
+
+
 @app.get("/api/v1/agent/memory")
 async def get_ai_memory(ctx: RequestContext = Depends(require_user)) -> Dict[str, Any]:
     with Session(engine) as session:
@@ -1372,6 +1512,7 @@ async def get_ai_memory(ctx: RequestContext = Depends(require_user)) -> Dict[str
             .order_by(ProactiveSuggestionDB.created_at.desc())
         ).all()
         return {
+            "memories_always_enabled": True,
             "behavior_profile": prof.model_dump() if prof else None,
             "memory_facts": [
                 {
@@ -1385,6 +1526,68 @@ async def get_ai_memory(ctx: RequestContext = Depends(require_user)) -> Dict[str
                 for f in facts
             ],
             "proactive_suggestions": [s.model_dump() for s in suggestions],
+        }
+
+
+@app.post("/api/v1/agent/memory", status_code=status.HTTP_201_CREATED)
+async def create_memory_fact(
+    payload: MemoryFactCreateRequest,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    clean_text = payload.fact_text.strip()
+    if len(clean_text) < 3:
+        raise TailoredError("Memory fact cannot be empty.", status_code=400, error_code="INVALID_MEMORY")
+    with Session(engine) as session:
+        fact = BehavioralMemoryFactDB(
+            user_id=ctx.user_id,
+            category=(payload.category or "user_fact").strip()[:32],
+            fact_text=clean_text,
+            embedding=deterministic_embedding_768(clean_text),
+            confidence=1.0,
+            source_event_ids_json=json.dumps(["manual:user"]),
+            status="active",
+        )
+        session.add(fact)
+        session.commit()
+        session.refresh(fact)
+        return {
+            "id": fact.id,
+            "category": fact.category,
+            "fact_text": fact.fact_text,
+            "confidence": fact.confidence,
+            "source_event_ids": json.loads(fact.source_event_ids_json or "[]"),
+            "last_reinforced_at": fact.last_reinforced_at.isoformat(),
+        }
+
+
+@app.patch("/api/v1/agent/memory/{fact_id}")
+async def update_memory_fact(
+    fact_id: str,
+    payload: MemoryFactUpdateRequest,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    clean_text = payload.fact_text.strip()
+    if len(clean_text) < 3:
+        raise TailoredError("Memory fact cannot be empty.", status_code=400, error_code="INVALID_MEMORY")
+    with Session(engine) as session:
+        fact = session.get(BehavioralMemoryFactDB, fact_id)
+        if not fact or fact.user_id != ctx.user_id or fact.status != "active":
+            raise NotFoundError("Memory fact not found.")
+        fact.fact_text = clean_text
+        if payload.category:
+            fact.category = payload.category.strip()[:32]
+        fact.embedding = deterministic_embedding_768(clean_text)
+        fact.last_reinforced_at = utc_now()
+        session.add(fact)
+        session.commit()
+        session.refresh(fact)
+        return {
+            "id": fact.id,
+            "category": fact.category,
+            "fact_text": fact.fact_text,
+            "confidence": fact.confidence,
+            "source_event_ids": json.loads(fact.source_event_ids_json or "[]"),
+            "last_reinforced_at": fact.last_reinforced_at.isoformat(),
         }
 
 

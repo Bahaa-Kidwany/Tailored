@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import boto3
 from botocore.client import Config as BotoConfig
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete
 from sqlmodel import Session, SQLModel, select
@@ -30,6 +30,7 @@ from tailored_kit import (
     require_internal_service,
     require_user,
 )
+from tailored_kit.outbox.model import is_event_processed, mark_event_processed
 from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
 from app.models import JobDB, JobFitScoreDB, ScrapeRunDB, UserJobInteractionDB, utc_now
@@ -167,7 +168,7 @@ def _s3_client():
         endpoint_url=settings.minio_endpoint,
         aws_access_key_id=settings.minio_root_user,
         aws_secret_access_key=settings.minio_root_password,
-        config=BotoConfig(signature_version="s3v4"),
+        config=BotoConfig(signature_version="s3v4", connect_timeout=5, read_timeout=20),
         region_name="us-east-1",
     )
 
@@ -213,6 +214,25 @@ def _upsert_raw_job(session: Session, item: Dict[str, Any], *, is_public: bool =
 
     existing = session.exec(select(JobDB).where(JobDB.canonical_hash == chash)).first()
     if existing:
+        new_desc = (item.get("raw_description") or "").strip()
+        is_placeholder = existing.raw_description.startswith("Imported from ") or existing.raw_description.startswith(
+            "Role imported from job post screenshot"
+        )
+        if new_desc and is_placeholder and new_desc != existing.raw_description:
+            skills, responsibilities, min_years, inferred_mode = extract_skills_and_meta(new_desc, title)
+            existing.raw_description = new_desc
+            existing.parsed_skills_json = json.dumps(skills)
+            existing.insights_json = json.dumps(
+                {
+                    "normalized_title": title,
+                    "work_mode": item.get("work_mode") or inferred_mode,
+                    "minimum_years": min_years,
+                    "core_responsibilities": responsibilities,
+                    "skills_and_technologies": {"mandatory_skills": skills, "nice_to_have_skills": []},
+                }
+            )
+            session.add(existing)
+            session.flush()
         return existing
 
     raw_desc = item.get("raw_description") or ""
@@ -250,6 +270,8 @@ def _upsert_raw_job(session: Session, item: Dict[str, Any], *, is_public: bool =
 
 
 def _seed_initial_jobs() -> None:
+    if settings.is_production:
+        return
     with Session(engine) as session:
         if session.exec(select(JobDB)).first():
             return
@@ -391,6 +413,8 @@ async def lifespan(app: FastAPI):
     async def on_job_event(env: EventEnvelope) -> None:
         if env.event_type == "job.raw.discovered":
             with Session(engine) as session:
+                if env.event_id and is_event_processed(session, env.event_id, ProcessedEvent):
+                    return
                 job = _upsert_raw_job(session, env.payload, is_public=False)
                 uid = env.actor.user_id or env.payload.get("user_id")
                 if uid:
@@ -413,13 +437,22 @@ async def lifespan(app: FastAPI):
                                 "fit_score": fit.overall_score,
                             },
                         )
+                if env.event_id:
+                    mark_event_processed(session, env.event_id, "jobs-ingest-cg", ProcessedEvent)
                 session.commit()
 
     async def on_identity_event(env: EventEnvelope) -> None:
         if env.event_type == "user.erasure.requested":
+            with Session(engine) as session:
+                if env.event_id and is_event_processed(session, env.event_id, ProcessedEvent):
+                    return
             uid = env.payload.get("user_id") or env.actor.user_id
             if uid:
                 _delete_user_jobs_data(uid)
+            if env.event_id:
+                with Session(engine) as session:
+                    mark_event_processed(session, env.event_id, "jobs-erasure-cg", ProcessedEvent)
+                    session.commit()
 
     job_consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,
@@ -517,11 +550,15 @@ async def list_ranked_jobs(
     source: Optional[str] = Query(default=None),
     min_score: float = Query(default=0.0),
     include_hidden: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(require_user),
 ) -> List[Dict[str, Any]]:
     profile_summary = await _fetch_user_profile(request.app.state.internal_http, ctx.user_id)
     with Session(engine) as session:
-        jobs = session.exec(select(JobDB).where(JobDB.is_active == True)).all()  # noqa: E712
+        jobs = session.exec(
+            select(JobDB).where(JobDB.is_active == True).offset(offset).limit(limit)  # noqa: E712
+        ).all()
         interactions = {
             i.job_id: i
             for i in session.exec(
@@ -571,7 +608,11 @@ async def get_job_detail(
 @app.post("/api/v1/jobs/auto-search")
 @audit_feature(feature_key="radar.auto_search", resource_type="scrape_run", action="auto_search")
 async def trigger_auto_search(
-    payload: AutoSearchRequest, request: Request, ctx: RequestContext = Depends(require_user)
+    payload: AutoSearchRequest,
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    ctx: RequestContext = Depends(require_user),
 ) -> Dict[str, Any]:
     profile_summary = await _fetch_user_profile(request.app.state.internal_http, ctx.user_id)
     with Session(engine) as session:
@@ -599,7 +640,9 @@ async def trigger_auto_search(
                 "enable_live_apify": payload.enable_live_apify,
             },
         )
-        jobs = session.exec(select(JobDB).where(JobDB.is_active == True)).all()  # noqa: E712
+        jobs = session.exec(
+            select(JobDB).where(JobDB.is_active == True).offset(offset).limit(limit)  # noqa: E712
+        ).all()
         ranked: List[Dict[str, Any]] = []
         for j in jobs:
             fit = _score_and_cache(session, user_id=ctx.user_id, job=j, profile_summary=profile_summary)
@@ -685,6 +728,19 @@ async def ingest_description(
         return _job_to_dict(job, fit=fit, interaction=inter)
 
 
+MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _is_valid_image_magic(data: bytes) -> bool:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
 @app.post("/api/v1/jobs/ingest-screenshot", status_code=status.HTTP_201_CREATED)
 @audit_feature(feature_key="ingest.screenshot_ocr", resource_type="job", action="ingest_screenshot")
 async def ingest_screenshot(
@@ -693,8 +749,18 @@ async def ingest_screenshot(
     profile_summary = await _fetch_user_profile(request.app.state.internal_http, ctx.user_id)
     object_key: Optional[str] = None
     if payload.image_base64:
+        raw_b64 = payload.image_base64.split(",")[-1].strip()
+        if len(raw_b64) > (MAX_SCREENSHOT_BYTES * 4 // 3) + 16:
+            raise HTTPException(status_code=413, detail="Screenshot image exceeds 5 MB limit.")
         try:
-            raw_bytes = base64.b64decode(payload.image_base64.split(",")[-1])
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid base64 image payload.")
+        if len(raw_bytes) > MAX_SCREENSHOT_BYTES:
+            raise HTTPException(status_code=413, detail="Screenshot image exceeds 5 MB limit.")
+        if not _is_valid_image_magic(raw_bytes):
+            raise HTTPException(status_code=400, detail="Unsupported image format. Upload PNG, JPEG, or WebP.")
+        try:
             object_key = f"jd-screens/{ctx.user_id}/{uuid4().hex[:12]}.png"
             _s3_client().put_object(Bucket="user-uploads", Key=object_key, Body=raw_bytes, ContentType="image/png")
         except Exception as exc:
@@ -843,12 +909,15 @@ async def internal_agent_feed(
     user_id: str = Query(...),
     q: Optional[str] = Query(default=None),
     limit: int = Query(default=12, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
     _: RequestContext = Depends(require_internal_service),
 ) -> Dict[str, Any]:
     profile_summary = await _fetch_user_profile(request.app.state.internal_http, user_id)
     q_low = (q or "").strip().lower()
     with Session(engine) as session:
-        jobs = session.exec(select(JobDB).where(JobDB.is_active == True)).all()  # noqa: E712
+        jobs = session.exec(
+            select(JobDB).where(JobDB.is_active == True).offset(offset).limit(limit)  # noqa: E712
+        ).all()
         interactions = {
             i.job_id: i
             for i in session.exec(
