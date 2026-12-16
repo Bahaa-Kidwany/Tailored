@@ -20,7 +20,12 @@ from tailored_kit import (
 from tailored_kit.telemetry_otel.logging import configure_logging
 from tailored_kit.telemetry_otel.setup import setup_telemetry
 
-from app.latex_engine import compile_latex, sanitize_latex_content, unwrap_paragraph_text_macros
+from app.latex_engine import (
+    compile_latex,
+    sanitize_latex_content,
+    unwrap_paragraph_text_macros,
+    validate_latex_safety,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,15 +40,21 @@ class LatexWorkerSettings(ServiceSettings):
 settings = LatexWorkerSettings()
 
 
+_S3_CLIENT = None
+
+
 def _s3_client():
-    return boto3.client(
-        "s3",
-        endpoint_url=settings.minio_endpoint,
-        aws_access_key_id=settings.minio_root_user,
-        aws_secret_access_key=settings.minio_root_password,
-        config=BotoConfig(signature_version="s3v4"),
-        region_name="us-east-1",
-    )
+    global _S3_CLIENT
+    if _S3_CLIENT is None:
+        _S3_CLIENT = boto3.client(
+            "s3",
+            endpoint_url=settings.minio_endpoint,
+            aws_access_key_id=settings.minio_root_user,
+            aws_secret_access_key=settings.minio_root_password,
+            config=BotoConfig(signature_version="s3v4", connect_timeout=5, read_timeout=20),
+            region_name="us-east-1",
+        )
+    return _S3_CLIENT
 
 
 def _compile_and_upload(
@@ -53,9 +64,15 @@ def _compile_and_upload(
     version_no: int,
     latex_content: str,
 ) -> tuple[bool, Optional[str], Optional[str], str]:
-    # Chaos / test hook for verifying automatic credit refund on compile failure
-    if "\\FAIL_COMPILE_TEST" in (latex_content or "") or not (latex_content or "").strip():
+    if not (latex_content or "").strip():
+        return False, None, None, "LaTeX content is empty."
+    if settings.environment.strip().lower() == "test" and "\\FAIL_COMPILE_TEST" in latex_content:
         return False, None, None, "Simulated LaTeX compile failure triggered."
+
+    try:
+        validate_latex_safety(latex_content)
+    except ValueError as exc:
+        return False, None, None, str(exc)
 
     sanitized = unwrap_paragraph_text_macros(sanitize_latex_content(latex_content))
     with tempfile.TemporaryDirectory(prefix=f"latex_{doc_id}_") as tmp_dir:

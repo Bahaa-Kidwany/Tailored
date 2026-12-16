@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import signal
+import socket
 from datetime import datetime, timezone
+from typing import Any, Optional
+from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 import httpx
@@ -36,6 +40,39 @@ class ScraperSettings(ServiceSettings):
 settings = ScraperSettings()
 
 
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_safe_url(url: str) -> str:
+    """Validate that a user-supplied URL is public HTTP(S) and does not resolve to internal/metadata IPs."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("URL missing hostname")
+    try:
+        addr_infos = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise ValueError(f"DNS resolution failed for {hostname}: {exc}") from exc
+    if not addr_infos:
+        raise ValueError(f"No DNS records for {hostname}")
+    for info in addr_infos:
+        ip_str = info[4][0].split("%", 1)[0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if _is_forbidden_ip(ip_obj):
+            raise ValueError(f"Blocked non-public IP {ip_str} for host {hostname}")
+    return url.strip()
+
+
 async def _scrape_via_apify(
     *,
     query: str,
@@ -48,12 +85,21 @@ async def _scrape_via_apify(
         return []
 
     day_key = f"apify:daily_items:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
-    used = int(await redis_client.get(day_key) or 0)
-    if used >= settings.apify_daily_cap:
-        logger.warning("Apify daily cap reached (%s/%s); using fallback job", used, settings.apify_daily_cap)
-        return []
+    req_limit = max(1, min(max_items, settings.apify_max_items_per_actor))
+    new_total = int(await redis_client.incrby(day_key, req_limit))
+    if new_total == req_limit:
+        await redis_client.expire(day_key, 172800)
+    if new_total > settings.apify_daily_cap:
+        overflow = new_total - settings.apify_daily_cap
+        allowed = req_limit - overflow
+        await redis_client.decrby(day_key, min(req_limit, overflow))
+        if allowed <= 0:
+            logger.warning("Apify daily cap reached (%s/%s)", settings.apify_daily_cap, settings.apify_daily_cap)
+            return []
+        limit = allowed
+    else:
+        limit = req_limit
 
-    limit = max(1, min(max_items, settings.apify_max_items_per_actor, settings.apify_daily_cap - used))
     endpoint = f"https://api.apify.com/v2/acts/{settings.apify_actor_id}/run-sync-get-dataset-items"
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
@@ -64,12 +110,15 @@ async def _scrape_via_apify(
             )
             if resp.status_code >= 400:
                 logger.warning("Apify actor API returned %s", resp.status_code)
+                await redis_client.decrby(day_key, limit)
                 return []
             items = resp.json()
             if not isinstance(items, list) or not items:
+                await redis_client.decrby(day_key, limit)
                 return []
     except Exception as exc:
-        logger.warning("Apify actor run failed (%s); using fallback", exc)
+        logger.warning("Apify actor run failed (%s)", exc)
+        await redis_client.decrby(day_key, limit)
         return []
 
     normalized: list[dict] = []
@@ -89,25 +138,93 @@ async def _scrape_via_apify(
             }
         )
 
-    if normalized:
-        cnt = await redis_client.incrby(day_key, len(normalized))
-        if cnt == len(normalized):
-            await redis_client.expire(day_key, 172800)
+    unused = limit - len(normalized)
+    if unused > 0:
+        await redis_client.decrby(day_key, unused)
     return normalized
 
 
-async def _fetch_url_title_desc(url: str) -> tuple[str, str]:
+async def _fetch_url_title_desc(url: str, max_redirects: int = 3) -> Optional[tuple[str, str]]:
     try:
-        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0 TailoredBot/1.0"})
-            if resp.status_code == 200:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                title = soup.title.string.strip() if soup.title and soup.title.string else "Imported Web Opportunity"
-                text = soup.get_text(" ", strip=True)[:3500]
-                return title[:240], text
+        current_url = validate_safe_url(url)
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            for _ in range(max_redirects + 1):
+                resp = await client.get(current_url, headers={"User-Agent": "Mozilla/5.0 TailoredBot/1.0"})
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        return None
+                    current_url = validate_safe_url(urljoin(current_url, loc))
+                    continue
+                if resp.status_code == 200:
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    title = soup.title.string.strip() if soup.title and soup.title.string else "Imported Web Opportunity"
+                    text = soup.get_text(" ", strip=True)[:3500]
+                    return title[:240], text
+                return None
     except Exception as exc:
-        logger.info("Remote fetch fallback for %s (%s)", url, exc)
-    return "Discovered MENA Engineering Role", f"Ingested from {url}. Python, FastAPI, SQL, Docker, PostgreSQL."
+        logger.warning("URL fetch blocked/failed for %s: %s", url, exc)
+    return None
+
+
+async def process_command(env: EventEnvelope, redis_client: Any, producer: Any) -> None:
+    if env.event_id:
+        acquired = await redis_client.set(f"scraper:processed:{env.event_id}", "1", nx=True, ex=86400)
+        if not acquired:
+            logger.info("Skipping duplicate scraper event_id=%s", env.event_id)
+            return
+
+    uid = env.payload.get("user_id") or env.actor.user_id
+    if env.event_type == "scrape.radar.requested":
+        query = env.payload.get("query") or "AI & Data Science"
+        loc = env.payload.get("location") or "Cairo, Egypt"
+        live_items = await _scrape_via_apify(
+            query=query,
+            location=loc,
+            max_items=int(env.payload.get("limit") or settings.apify_max_items_per_actor),
+            redis_client=redis_client,
+            user_id=uid,
+        )
+        for discovered in live_items:
+            await producer.publish(
+                "jobs.events.v1",
+                EventEnvelope(
+                    event_type="job.raw.discovered",
+                    producer_service=settings.service_name,
+                    trace_id=env.trace_id,
+                    span_id=env.span_id,
+                    feature_key=env.feature_key or "radar.auto_search",
+                    actor=ActorContext(user_id=uid, analytics_anon_id=env.actor.analytics_anon_id),
+                    payload=discovered,
+                ),
+                partition_key=discovered["source_id"],
+            )
+    elif env.event_type == "ingest.url.requested":
+        url = env.payload.get("url", "")
+        fetched = await _fetch_url_title_desc(url)
+        if not fetched:
+            return
+        title, desc = fetched
+        await producer.publish(
+            "jobs.events.v1",
+            EventEnvelope(
+                event_type="job.raw.discovered",
+                producer_service=settings.service_name,
+                trace_id=env.trace_id,
+                span_id=env.span_id,
+                feature_key=env.feature_key or "ingest.url",
+                actor=ActorContext(user_id=uid, analytics_anon_id=env.actor.analytics_anon_id),
+                payload={
+                    "source_id": f"url_{uuid4().hex[:8]}",
+                    "url": url,
+                    "title": title,
+                    "company_name": "Imported Organization",
+                    "location": "Remote",
+                    "raw_description": desc,
+                    "user_id": uid,
+                },
+            ),
+        )
 
 
 async def run_worker() -> None:
@@ -125,75 +242,7 @@ async def run_worker() -> None:
             await asyncio.sleep(2)
 
     async def handle_command(env: EventEnvelope) -> None:
-        uid = env.payload.get("user_id") or env.actor.user_id
-        if env.event_type == "scrape.radar.requested":
-            query = env.payload.get("query") or "AI & Data Science"
-            loc = env.payload.get("location") or "Cairo, Egypt"
-            live_items = await _scrape_via_apify(
-                query=query,
-                location=loc,
-                max_items=int(env.payload.get("limit") or settings.apify_max_items_per_actor),
-                redis_client=redis_client,
-                user_id=uid,
-            )
-            if not live_items:
-                day_key = f"apify:daily_items:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
-                count = await redis_client.incrby(day_key, 1)
-                if count == 1:
-                    await redis_client.expire(day_key, 172800)
-                live_items = [
-                    {
-                        "source_id": f"radar_sweep_{uuid4().hex[:8]}",
-                        "title": f"{query} Engineer",
-                        "company_name": "MENA Tech Partner",
-                        "location": loc,
-                        "work_mode": "Hybrid",
-                        "url": f"https://www.linkedin.com/jobs/view/{uuid4().hex[:10]}",
-                        "source_type": "linkedin",
-                        "raw_description": (
-                            f"Seeking a {query} specialist in {loc}. Core stack: Python, FastAPI, PyTorch, SQL, Docker. "
-                            "3+ years experience building production APIs."
-                        ),
-                        "user_id": uid,
-                    }
-                ]
-            for discovered in live_items:
-                await producer.publish(
-                    "jobs.events.v1",
-                    EventEnvelope(
-                        event_type="job.raw.discovered",
-                        producer_service=settings.service_name,
-                        trace_id=env.trace_id,
-                        span_id=env.span_id,
-                        feature_key=env.feature_key or "radar.auto_search",
-                        actor=ActorContext(user_id=uid, analytics_anon_id=env.actor.analytics_anon_id),
-                        payload=discovered,
-                    ),
-                    partition_key=discovered["source_id"],
-                )
-        elif env.event_type == "ingest.url.requested":
-            url = env.payload.get("url", "")
-            title, desc = await _fetch_url_title_desc(url)
-            await producer.publish(
-                "jobs.events.v1",
-                EventEnvelope(
-                    event_type="job.raw.discovered",
-                    producer_service=settings.service_name,
-                    trace_id=env.trace_id,
-                    span_id=env.span_id,
-                    feature_key=env.feature_key or "ingest.url",
-                    actor=ActorContext(user_id=uid, analytics_anon_id=env.actor.analytics_anon_id),
-                    payload={
-                        "source_id": f"url_{uuid4().hex[:8]}",
-                        "url": url,
-                        "title": title,
-                        "company_name": "Imported Organization",
-                        "location": "Remote",
-                        "raw_description": desc,
-                        "user_id": uid,
-                    },
-                ),
-            )
+        await process_command(env, redis_client, producer)
 
     consumer = RedpandaConsumer(
         brokers=settings.redpanda_brokers,
