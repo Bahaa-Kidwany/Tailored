@@ -144,7 +144,7 @@ def _s3_client():
         endpoint_url=settings.minio_endpoint,
         aws_access_key_id=settings.minio_root_user,
         aws_secret_access_key=settings.minio_root_password,
-        config=BotoConfig(signature_version="s3v4"),
+        config=BotoConfig(signature_version="s3v4", connect_timeout=5, read_timeout=15),
         region_name="us-east-1",
     )
 
@@ -197,8 +197,11 @@ def _seed_packs() -> None:
         session.commit()
 
 
-def _get_or_create_wallet(session: Session, user_id: str) -> CreditWalletDB:
-    wallet = session.get(CreditWalletDB, user_id)
+def _get_or_create_wallet(session: Session, user_id: str, *, for_update: bool = False) -> CreditWalletDB:
+    stmt = select(CreditWalletDB).where(CreditWalletDB.user_id == user_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    wallet = session.exec(stmt).first()
     if not wallet:
         wallet = CreditWalletDB(user_id=user_id, available_credits=0, held_credits=0)
         session.add(wallet)
@@ -231,10 +234,12 @@ def _grant_starter_credits(user_id: str, amount: int = 2) -> None:
 
 def _commit_hold_tx(hold_id: str) -> Optional[Dict[str, Any]]:
     with Session(engine) as session:
-        hold = session.get(CreditHoldDB, hold_id)
+        hold = session.exec(
+            select(CreditHoldDB).where(CreditHoldDB.id == hold_id).with_for_update()
+        ).first()
         if not hold or hold.status != "held":
             return None
-        wallet = _get_or_create_wallet(session, hold.user_id)
+        wallet = _get_or_create_wallet(session, hold.user_id, for_update=True)
         wallet.held_credits = max(0, wallet.held_credits - hold.amount)
         wallet.version += 1
         wallet.updated_at = utc_now()
@@ -270,10 +275,12 @@ def _commit_hold_tx(hold_id: str) -> Optional[Dict[str, Any]]:
 
 def _refund_hold_tx(hold_id: str, reason: str = "compile_failure") -> Optional[Dict[str, Any]]:
     with Session(engine) as session:
-        hold = session.get(CreditHoldDB, hold_id)
+        hold = session.exec(
+            select(CreditHoldDB).where(CreditHoldDB.id == hold_id).with_for_update()
+        ).first()
         if not hold or hold.status != "held":
             return None
-        wallet = _get_or_create_wallet(session, hold.user_id)
+        wallet = _get_or_create_wallet(session, hold.user_id, for_update=True)
         wallet.held_credits = max(0, wallet.held_credits - hold.amount)
         wallet.available_credits += hold.amount
         wallet.version += 1
@@ -321,7 +328,7 @@ def _settle_payment_order(session: Session, order: PaymentOrderDB) -> Dict[str, 
 
     order.status = "paid"
     order.paid_at = utc_now()
-    wallet = _get_or_create_wallet(session, order.user_id)
+    wallet = _get_or_create_wallet(session, order.user_id, for_update=True)
     wallet.available_credits += order.credits_to_grant
     wallet.version += 1
     wallet.updated_at = utc_now()
@@ -438,10 +445,12 @@ async def lifespan(app: FastAPI):
                     expired_ids = [
                         h.id
                         for h in session.exec(
-                            select(CreditHoldDB).where(
-                                CreditHoldDB.status == "held",
-                                CreditHoldDB.expires_at <= now,
-                            )
+                        select(CreditHoldDB)
+                        .where(
+                            CreditHoldDB.status == "held",
+                            CreditHoldDB.expires_at <= now,
+                        )
+                        .with_for_update(skip_locked=True)
                         ).all()
                     ]
                 for hid in expired_ids:
@@ -603,7 +612,7 @@ async def create_checkout(
         session.add(order)
         session.commit()
         session.refresh(order)
-        checkout_url = f"https://checkout.tailored.app/{provider}/{order.provider_order_id}"
+        checkout_url = "" if settings.is_production else f"https://checkout.tailored.app/{provider}/{order.provider_order_id}"
         if provider == "paymob" and settings.paymob_api_key:
             try:
                 async with httpx.AsyncClient(timeout=8.0) as hc:
@@ -624,6 +633,8 @@ async def create_checkout(
                         pk_r.raise_for_status()
                         checkout_url = f"https://accept.paymob.com/api/acceptance/iframes/default?payment_token={pk_r.json()['token']}"
             except Exception as exc:
+                if settings.is_production:
+                    raise HTTPException(status_code=503, detail="Paymob payment gateway unavailable.")
                 logger.warning("Paymob live session fallback to sandbox URL: %s", exc)
         elif provider == "stripe" and settings.stripe_api_key:
             try:
@@ -645,7 +656,13 @@ async def create_checkout(
                     sr.raise_for_status()
                     checkout_url = sr.json().get("url") or checkout_url
             except Exception as exc:
+                if settings.is_production:
+                    raise HTTPException(status_code=503, detail="Stripe payment gateway unavailable.")
                 logger.warning("Stripe live session fallback to sandbox URL: %s", exc)
+        elif settings.is_production:
+            raise HTTPException(status_code=503, detail=f"{provider.title()} payment gateway is not configured.")
+        if not checkout_url:
+            raise HTTPException(status_code=503, detail="Unable to initialize checkout session.")
         res = order.model_dump()
         res["created_at"] = order.created_at.isoformat()
         res["checkout_url"] = checkout_url
@@ -667,10 +684,14 @@ async def download_invoice_pdf(order_id: str, ctx: RequestContext = Depends(requ
         order = session.get(PaymentOrderDB, order_id)
         if not order or order.user_id != ctx.user_id:
             raise NotFoundError("Invoice order not found.")
-        pdf_bytes = _build_invoice_pdf(order)
+        pdf_bytes = await asyncio.to_thread(_build_invoice_pdf, order)
         try:
             key = f"receipts/{ctx.user_id}/{order.id}.pdf"
-            _s3_client().put_object(Bucket="invoices", Key=key, Body=pdf_bytes, ContentType="application/pdf")
+            await asyncio.to_thread(
+                lambda: _s3_client().put_object(
+                    Bucket="invoices", Key=key, Body=pdf_bytes, ContentType="application/pdf"
+                )
+            )
             order.invoice_object_key = key
             session.add(order)
             session.commit()
@@ -683,6 +704,29 @@ async def download_invoice_pdf(order_id: str, ctx: RequestContext = Depends(requ
     )
 
 
+def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str, max_skew_s: int = 300) -> bool:
+    import time as _time
+
+    parts: Dict[str, str] = {}
+    for item in sig_header.split(","):
+        if "=" in item:
+            k, v = item.strip().split("=", 1)
+            parts[k] = v
+    ts_raw = parts.get("t")
+    v1 = parts.get("v1")
+    if not ts_raw or not v1:
+        return False
+    try:
+        ts_val = int(ts_raw)
+    except ValueError:
+        return False
+    if abs(int(_time.time()) - ts_val) > max_skew_s:
+        return False
+    signed_payload = f"{ts_raw}.".encode("utf-8") + raw_body
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, v1)
+
+
 @app.post("/api/v1/webhooks/paymob")
 @audit_feature(feature_key="billing.webhook.settle", resource_type="payment_order", action="paymob_webhook")
 async def paymob_webhook(
@@ -690,24 +734,31 @@ async def paymob_webhook(
     x_paymob_hmac: Optional[str] = Header(default=None, alias="X-Paymob-Hmac"),
 ) -> Dict[str, Any]:
     raw_body = await request.body()
+    if settings.is_production and (not settings.paymob_hmac_secret or settings.paymob_hmac_secret.startswith("dev_")):
+        raise HTTPException(status_code=503, detail="Paymob webhook secret not configured")
     if x_paymob_hmac:
         expected = hmac.new(
             settings.paymob_hmac_secret.encode("utf-8"), raw_body, hashlib.sha512
         ).hexdigest()
         if not hmac.compare_digest(expected, x_paymob_hmac):
             raise HTTPException(status_code=401, detail="Invalid Paymob HMAC signature")
-    elif settings.environment != "development":
+    elif settings.is_production or not settings.paymob_hmac_secret.startswith("dev_"):
         raise HTTPException(status_code=401, detail="Missing Paymob HMAC signature")
 
-    data = json.loads(raw_body.decode("utf-8"))
+    try:
+        data = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload")
     provider_order_id = data.get("provider_order_id") or data.get("order", {}).get("id")
     success = bool(data.get("success", True))
     with Session(engine) as session:
         order = session.exec(
-            select(PaymentOrderDB).where(
+            select(PaymentOrderDB)
+            .where(
                 PaymentOrderDB.provider == "paymob",
                 PaymentOrderDB.provider_order_id == str(provider_order_id),
             )
+            .with_for_update()
         ).first()
         if not order:
             raise NotFoundError("Paymob order not found.")
@@ -726,23 +777,37 @@ async def stripe_webhook(
     stripe_signature: Optional[str] = Header(default=None, alias="Stripe-Signature"),
 ) -> Dict[str, Any]:
     raw_body = await request.body()
+    if settings.is_production and (not settings.stripe_webhook_secret or settings.stripe_webhook_secret.startswith("dev_")):
+        raise HTTPException(status_code=503, detail="Stripe webhook secret not configured")
     if stripe_signature:
-        expected = hmac.new(
-            settings.stripe_webhook_secret.encode("utf-8"), raw_body, hashlib.sha256
-        ).hexdigest()
-        if not hmac.compare_digest(expected, stripe_signature.replace("v1=", "")):
+        if not _verify_stripe_signature(raw_body, stripe_signature, settings.stripe_webhook_secret):
             raise HTTPException(status_code=401, detail="Invalid Stripe signature")
-    elif settings.environment != "development":
+    elif settings.is_production or not settings.stripe_webhook_secret.startswith("dev_"):
         raise HTTPException(status_code=401, detail="Missing Stripe signature")
 
-    data = json.loads(raw_body.decode("utf-8"))
-    provider_order_id = data.get("provider_order_id") or data.get("data", {}).get("object", {}).get("id")
+    try:
+        data = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload")
+    event_type = data.get("type")
+    if event_type and event_type != "checkout.session.completed":
+        return {"ignored": True, "type": event_type}
+    obj = data.get("data", {}).get("object", {})
+    if obj and obj.get("payment_status") not in (None, "paid"):
+        return {"ignored": True, "payment_status": obj.get("payment_status")}
+    provider_order_id = (
+        obj.get("client_reference_id")
+        or obj.get("id")
+        or (None if settings.is_production else data.get("provider_order_id"))
+    )
     with Session(engine) as session:
         order = session.exec(
-            select(PaymentOrderDB).where(
+            select(PaymentOrderDB)
+            .where(
                 PaymentOrderDB.provider == "stripe",
                 PaymentOrderDB.provider_order_id == str(provider_order_id),
             )
+            .with_for_update()
         ).first()
         if not order:
             raise NotFoundError("Stripe order not found.")
@@ -763,7 +828,7 @@ async def internal_create_hold(
         if existing:
             return {"hold_id": existing.id, "status": existing.status, "amount": existing.amount}
 
-        wallet = _get_or_create_wallet(session, payload.user_id)
+        wallet = _get_or_create_wallet(session, payload.user_id, for_update=True)
         if wallet.available_credits < payload.amount:
             raise InsufficientCreditsError(
                 f"This action requires {payload.amount} credit(s), but your available balance is {wallet.available_credits}.",
