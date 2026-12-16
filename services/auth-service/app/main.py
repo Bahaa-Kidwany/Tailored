@@ -120,7 +120,78 @@ async def _send_email_async(to_email: str, subject: str, body: str) -> None:
 
 auth_engine = create_engine(settings.database_url, pool_pre_ping=True)
 vault_engine = create_engine(settings.privacy_vault_database_url, pool_pre_ping=True)
-key_manager = RsaKeyManager(settings.rsa_key_dir)
+key_manager = RsaKeyManager(
+    settings.rsa_key_dir,
+    issuer=settings.jwt_issuer,
+    audience=settings.jwt_audience,
+)
+
+MAX_OTP_ATTEMPTS = 5
+_MEM_RATE_LIMITS: Dict[str, tuple[int, float]] = {}
+_MEM_EPHEMERAL: Dict[str, tuple[str, float]] = {}
+
+
+def _is_expired(dt: datetime) -> bool:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt < utc_now()
+
+
+async def _enforce_rate_limit(request: Request, bucket: str, limit: int, window_s: int) -> None:
+    ip = request.client.host if request.client else "unknown"
+    key = f"rl:auth:{bucket}:{ip}"
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None and hasattr(redis_client, "incr"):
+        try:
+            count = await redis_client.incr(key)
+            if count == 1 and hasattr(redis_client, "expire"):
+                await redis_client.expire(key, window_s)
+            if int(count) > limit:
+                raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+            return
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    now = datetime.now(timezone.utc).timestamp()
+    cnt, expires_at = _MEM_RATE_LIMITS.get(key, (0, now + window_s))
+    if now > expires_at:
+        cnt, expires_at = 0, now + window_s
+    cnt += 1
+    _MEM_RATE_LIMITS[key] = (cnt, expires_at)
+    if cnt > limit:
+        raise HTTPException(status_code=429, detail="Too many requests. Please try again later.")
+
+
+async def _ephemeral_set(request: Request, key: str, value: str, ttl_s: int) -> None:
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None and hasattr(redis_client, "setex"):
+        try:
+            await redis_client.setex(key, ttl_s, value)
+            return
+        except Exception:
+            pass
+    _MEM_EPHEMERAL[key] = (value, datetime.now(timezone.utc).timestamp() + ttl_s)
+
+
+async def _ephemeral_pop(request: Request, key: str) -> Optional[str]:
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None and hasattr(redis_client, "get"):
+        try:
+            val = await redis_client.get(key)
+            if val is not None and hasattr(redis_client, "delete"):
+                await redis_client.delete(key)
+            if val is not None:
+                return val.decode("utf-8") if isinstance(val, (bytes, bytearray)) else str(val)
+        except Exception:
+            pass
+    entry = _MEM_EPHEMERAL.pop(key, None)
+    if not entry:
+        return None
+    val, exp = entry
+    if datetime.now(timezone.utc).timestamp() > exp:
+        return None
+    return val
 
 AUTH_TABLES = [
     UserDB.__table__,
@@ -304,6 +375,7 @@ class OAuthCallbackRequest(BaseModel):
     email: Optional[str] = None
     full_name: str = ""
     code: Optional[str] = None
+    state: Optional[str] = None
     redirect_uri: Optional[str] = None
     device_label: Optional[str] = "OAuth Web"
 
@@ -440,22 +512,67 @@ async def jwks() -> Dict[str, Any]:
     return key_manager.jwks()
 
 
+@app.post("/api/v1/auth/stream-ticket")
+async def create_stream_ticket(
+    request: Request, ctx: RequestContext = Depends(require_user)
+) -> Dict[str, Any]:
+    """Issue a short-lived one-time ticket for SSE/download endpoints instead of passing JWTs in URLs."""
+    ticket = secrets.token_urlsafe(32)
+    payload = json.dumps(
+        {
+            "user_id": ctx.user_id,
+            "session_id": ctx.session_id or "",
+            "analytics_anon_id": ctx.analytics_anon_id or "",
+            "role": ctx.role or "user",
+        }
+    )
+    await _ephemeral_set(request, f"stream_ticket:{ticket}", payload, 60)
+    return {"ticket": ticket, "expires_in": 60}
+
+
 @app.get("/internal/verify")
 async def forward_auth_verify(request: Request, response: Response) -> Dict[str, Any]:
-    """Traefik ForwardAuth endpoint validating Bearer RS256 JWT + Redis session revocation."""
+    """Traefik ForwardAuth endpoint validating Bearer RS256 JWT or one-time stream ticket."""
+    from urllib.parse import parse_qs, urlparse
+
+    ticket = (request.query_params.get("ticket") or "").strip()
+    if not ticket and request.headers.get("X-Forwarded-Uri"):
+        parsed_uri = urlparse(request.headers["X-Forwarded-Uri"])
+        qs_tickets = parse_qs(parsed_uri.query).get("ticket")
+        if qs_tickets:
+            ticket = qs_tickets[0].strip()
+
+    if ticket:
+        raw_ticket = await _ephemeral_pop(request, f"stream_ticket:{ticket}")
+        if not raw_ticket:
+            raise UnauthorizedError("Invalid or expired stream ticket.")
+        info = json.loads(raw_ticket)
+        sid = str(info.get("session_id") or "")
+        if sid and await request.app.state.redis.get(f"session:revoked:{sid}"):
+            raise UnauthorizedError("Session has been revoked.")
+        signed = sign_identity_headers(
+            secret=settings.internal_hmac_secret,
+            user_id=str(info["user_id"]),
+            session_id=sid,
+            analytics_anon_id=str(info.get("analytics_anon_id") or ""),
+            role=str(info.get("role") or "user"),
+        )
+        for k, v in signed.items():
+            response.headers[k] = v
+        return {"valid": True, "user_id": info["user_id"], "session_id": sid}
+
     auth_header = request.headers.get("Authorization", "")
     token = ""
     if auth_header.lower().startswith("bearer "):
         token = auth_header.split(" ", 1)[1].strip()
-    elif request.query_params.get("token"):
-        token = request.query_params["token"].strip()
-    elif request.headers.get("X-Forwarded-Uri"):
-        from urllib.parse import parse_qs, urlparse
-
-        parsed_uri = urlparse(request.headers["X-Forwarded-Uri"])
-        qs_tokens = parse_qs(parsed_uri.query).get("token")
-        if qs_tokens:
-            token = qs_tokens[0].strip()
+    elif not settings.is_production:
+        if request.query_params.get("token"):
+            token = request.query_params["token"].strip()
+        elif request.headers.get("X-Forwarded-Uri"):
+            parsed_uri = urlparse(request.headers["X-Forwarded-Uri"])
+            qs_tokens = parse_qs(parsed_uri.query).get("token")
+            if qs_tokens:
+                token = qs_tokens[0].strip()
 
     if not token:
         raise UnauthorizedError("Missing Bearer access token.")
@@ -486,7 +603,9 @@ async def forward_auth_verify(request: Request, response: Response) -> Dict[str,
 @app.post("/api/v1/auth/register", status_code=status.HTTP_201_CREATED)
 @audit_feature(feature_key="auth.register", resource_type="user", action="register")
 async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "register", limit=10, window_s=60)
     email = payload.email.lower().strip()
+    pw_hash = await asyncio.to_thread(hash_password, payload.password)
     with Session(auth_engine) as session:
         existing = session.exec(select(UserDB).where(UserDB.email == email)).first()
         if existing:
@@ -500,7 +619,7 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
         user = UserDB(
             email=email,
             full_name=payload.full_name.strip() or email.split("@")[0],
-            password_hash=hash_password(payload.password),
+            password_hash=pw_hash,
             email_verified=False,
             role=assigned_role,
         )
@@ -555,10 +674,12 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
 @app.post("/api/v1/auth/login")
 @audit_feature(feature_key="auth.login.password", resource_type="session", action="login")
 async def login(payload: LoginRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "login", limit=15, window_s=60)
     email = payload.email.lower().strip()
     with Session(auth_engine) as session:
         user = session.exec(select(UserDB).where(UserDB.email == email)).first()
-        if not user or not verify_password(payload.password, user.password_hash):
+        pw_ok = bool(user and await asyncio.to_thread(verify_password, payload.password, user.password_hash))
+        if not user or not pw_ok:
             raise UnauthorizedError("Invalid email or password.")
         if user.status != "active":
             raise ForbiddenError("Account is not active.")
@@ -662,6 +783,7 @@ async def logout(request: Request, ctx: RequestContext = Depends(require_user)) 
 @app.post("/api/v1/auth/verify-email")
 @audit_feature(feature_key="auth.otp.verify", resource_type="user", action="verify_email")
 async def verify_email(payload: VerifyOtpRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "verify_email", limit=15, window_s=60)
     email = payload.email.lower().strip()
     with Session(auth_engine) as session:
         user = session.exec(select(UserDB).where(UserDB.email == email)).first()
@@ -676,16 +798,15 @@ async def verify_email(payload: VerifyOtpRequest, request: Request) -> Dict[str,
             )
             .order_by(OtpVerificationDB.created_at.desc())
         ).first()
+        if otp and otp.attempts >= MAX_OTP_ATTEMPTS:
+            raise HTTPException(status_code=429, detail="Too many failed verification attempts. Request a new code.")
         if not otp or otp.code_hash != hash_token(payload.code.strip()):
             if otp:
                 otp.attempts += 1
                 session.add(otp)
                 session.commit()
             raise UnauthorizedError("Invalid or expired verification code.")
-        exp = otp.expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp < utc_now():
+        if _is_expired(otp.expires_at):
             raise UnauthorizedError("Verification code expired.")
 
         otp.consumed_at = utc_now()
@@ -713,7 +834,8 @@ async def verify_email(payload: VerifyOtpRequest, request: Request) -> Dict[str,
 
 
 @app.post("/api/v1/auth/otp/resend")
-async def resend_otp(payload: ResendOtpRequest) -> Dict[str, Any]:
+async def resend_otp(payload: ResendOtpRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "resend_otp", limit=5, window_s=60)
     email = payload.email.lower().strip()
     with Session(auth_engine) as session:
         user = session.exec(select(UserDB).where(UserDB.email == email)).first()
@@ -729,7 +851,8 @@ async def resend_otp(payload: ResendOtpRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/v1/auth/forgot-password")
-async def forgot_password(payload: ForgotPasswordRequest) -> Dict[str, Any]:
+async def forgot_password(payload: ForgotPasswordRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "forgot_pw", limit=5, window_s=60)
     email = payload.email.lower().strip()
     dev_code: Optional[str] = None
     with Session(auth_engine) as session:
@@ -748,7 +871,9 @@ async def forgot_password(payload: ForgotPasswordRequest) -> Dict[str, Any]:
 @app.post("/api/v1/auth/reset-password")
 @audit_feature(feature_key="auth.password.reset", resource_type="user", action="reset_password")
 async def reset_password(payload: ResetPasswordRequest, request: Request) -> Dict[str, Any]:
+    await _enforce_rate_limit(request, "reset_pw", limit=10, window_s=60)
     email = payload.email.lower().strip()
+    new_hash = await asyncio.to_thread(hash_password, payload.new_password)
     with Session(auth_engine) as session:
         user = session.exec(select(UserDB).where(UserDB.email == email)).first()
         if not user:
@@ -762,10 +887,18 @@ async def reset_password(payload: ResetPasswordRequest, request: Request) -> Dic
             )
             .order_by(OtpVerificationDB.created_at.desc())
         ).first()
+        if otp and otp.attempts >= MAX_OTP_ATTEMPTS:
+            raise HTTPException(status_code=429, detail="Too many failed reset attempts. Request a new code.")
         if not otp or otp.code_hash != hash_token(payload.code.strip()):
+            if otp:
+                otp.attempts += 1
+                session.add(otp)
+                session.commit()
             raise UnauthorizedError("Invalid password reset code.")
+        if _is_expired(otp.expires_at):
+            raise UnauthorizedError("Password reset code expired.")
         otp.consumed_at = utc_now()
-        user.password_hash = hash_password(payload.new_password)
+        user.password_hash = new_hash
         user.updated_at = utc_now()
         session.add(otp)
         session.add(user)
@@ -784,15 +917,53 @@ async def reset_password(payload: ResetPasswordRequest, request: Request) -> Dic
 
 
 @app.get("/api/v1/auth/oauth/{provider}/start")
-async def oauth_start(provider: str, pending_intent: Optional[str] = None) -> Dict[str, Any]:
+async def oauth_start(
+    provider: str,
+    request: Request,
+    pending_intent: Optional[str] = None,
+    redirect_uri: Optional[str] = None,
+) -> Dict[str, Any]:
     if provider not in ("google", "linkedin"):
         raise HTTPException(status_code=400, detail="Unsupported OAuth provider")
-    state = secrets.token_urlsafe(16)
+    from urllib.parse import urlencode
+
+    state = secrets.token_urlsafe(24)
+    await _ephemeral_set(request, f"oauth_state:{state}", provider, 600)
+    cb_uri = redirect_uri or f"{settings.oauth_redirect_base_url}/auth/oauth/{provider}/callback"
+
+    if provider == "google" and settings.google_client_id:
+        qs = urlencode(
+            {
+                "client_id": settings.google_client_id,
+                "redirect_uri": cb_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+                "access_type": "offline",
+            }
+        )
+        auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{qs}"
+    elif provider == "linkedin" and settings.linkedin_client_id:
+        qs = urlencode(
+            {
+                "client_id": settings.linkedin_client_id,
+                "redirect_uri": cb_uri,
+                "response_type": "code",
+                "scope": "openid profile email",
+                "state": state,
+            }
+        )
+        auth_url = f"https://www.linkedin.com/oauth/v2/authorization?{qs}"
+    else:
+        if settings.is_production:
+            raise HTTPException(status_code=503, detail=f"{provider} OAuth is not configured.")
+        auth_url = f"/api/v1/auth/oauth/{provider}/callback?state={state}"
+
     return {
         "provider": provider,
         "state": state,
         "pending_intent": pending_intent,
-        "authorization_url": f"/api/v1/auth/oauth/{provider}/callback?state={state}",
+        "authorization_url": auth_url,
     }
 
 
@@ -806,56 +977,80 @@ async def oauth_callback(
     if provider not in ("google", "linkedin"):
         raise HTTPException(status_code=400, detail="Unsupported OAuth provider")
 
-    provider_uid = payload.provider_user_id or ""
-    raw_email = payload.email or ""
+    if not payload.state:
+        raise UnauthorizedError("Missing OAuth state.")
+    expected_provider = await _ephemeral_pop(request, f"oauth_state:{payload.state}")
+    if expected_provider != provider:
+        raise UnauthorizedError("Invalid or expired OAuth state.")
+
+    provider_uid = ""
+    raw_email = ""
     full_name = payload.full_name or ""
+    email_verified_by_provider = False
 
     if payload.code:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            if provider == "google" and settings.google_client_id and settings.google_client_secret:
-                tok_r = await client.post(
-                    "https://oauth2.googleapis.com/token",
-                    data={
-                        "code": payload.code,
-                        "client_id": settings.google_client_id,
-                        "client_secret": settings.google_client_secret,
-                        "redirect_uri": payload.redirect_uri or f"{settings.oauth_redirect_base_url}/auth/oauth/google/callback",
-                        "grant_type": "authorization_code",
-                    },
-                )
-                tok_r.raise_for_status()
-                access_tok = tok_r.json()["access_token"]
-                prof_r = await client.get(
-                    "https://www.googleapis.com/oauth2/v3/userinfo",
-                    headers={"Authorization": f"Bearer {access_tok}"},
-                )
-                prof_r.raise_for_status()
-                info = prof_r.json()
-                provider_uid = str(info.get("sub") or provider_uid)
-                raw_email = str(info.get("email") or raw_email)
-                full_name = str(info.get("name") or full_name)
-            elif provider == "linkedin" and settings.linkedin_client_id and settings.linkedin_client_secret:
-                tok_r = await client.post(
-                    "https://www.linkedin.com/oauth/v2/accessToken",
-                    data={
-                        "grant_type": "authorization_code",
-                        "code": payload.code,
-                        "redirect_uri": payload.redirect_uri or f"{settings.oauth_redirect_base_url}/auth/oauth/linkedin/callback",
-                        "client_id": settings.linkedin_client_id,
-                        "client_secret": settings.linkedin_client_secret,
-                    },
-                )
-                tok_r.raise_for_status()
-                access_tok = tok_r.json()["access_token"]
-                prof_r = await client.get(
-                    "https://api.linkedin.com/v2/userinfo",
-                    headers={"Authorization": f"Bearer {access_tok}"},
-                )
-                prof_r.raise_for_status()
-                info = prof_r.json()
-                provider_uid = str(info.get("sub") or provider_uid)
-                raw_email = str(info.get("email") or raw_email)
-                full_name = str(info.get("name") or full_name)
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                if provider == "google" and settings.google_client_id and settings.google_client_secret:
+                    tok_r = await client.post(
+                        "https://oauth2.googleapis.com/token",
+                        data={
+                            "code": payload.code,
+                            "client_id": settings.google_client_id,
+                            "client_secret": settings.google_client_secret,
+                            "redirect_uri": payload.redirect_uri or f"{settings.oauth_redirect_base_url}/auth/oauth/google/callback",
+                            "grant_type": "authorization_code",
+                        },
+                    )
+                    tok_r.raise_for_status()
+                    access_tok = tok_r.json()["access_token"]
+                    prof_r = await client.get(
+                        "https://www.googleapis.com/oauth2/v3/userinfo",
+                        headers={"Authorization": f"Bearer {access_tok}"},
+                    )
+                    prof_r.raise_for_status()
+                    info = prof_r.json()
+                    provider_uid = str(info.get("sub") or "")
+                    raw_email = str(info.get("email") or "")
+                    full_name = str(info.get("name") or full_name)
+                    email_verified_by_provider = bool(info.get("email_verified", False))
+                elif provider == "linkedin" and settings.linkedin_client_id and settings.linkedin_client_secret:
+                    tok_r = await client.post(
+                        "https://www.linkedin.com/oauth/v2/accessToken",
+                        data={
+                            "grant_type": "authorization_code",
+                            "code": payload.code,
+                            "redirect_uri": payload.redirect_uri or f"{settings.oauth_redirect_base_url}/auth/oauth/linkedin/callback",
+                            "client_id": settings.linkedin_client_id,
+                            "client_secret": settings.linkedin_client_secret,
+                        },
+                    )
+                    tok_r.raise_for_status()
+                    access_tok = tok_r.json()["access_token"]
+                    prof_r = await client.get(
+                        "https://api.linkedin.com/v2/userinfo",
+                        headers={"Authorization": f"Bearer {access_tok}"},
+                    )
+                    prof_r.raise_for_status()
+                    info = prof_r.json()
+                    provider_uid = str(info.get("sub") or "")
+                    raw_email = str(info.get("email") or "")
+                    full_name = str(info.get("name") or full_name)
+                    email_verified_by_provider = bool(info.get("email_verified", False))
+                elif not settings.is_production:
+                    provider_uid = payload.provider_user_id or ""
+                    raw_email = payload.email or ""
+                    email_verified_by_provider = True
+                else:
+                    raise HTTPException(status_code=503, detail=f"{provider} OAuth credentials not configured.")
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"OAuth provider communication failed: {exc}")
+    elif not settings.is_production:
+        provider_uid = payload.provider_user_id or ""
+        raw_email = payload.email or ""
+        email_verified_by_provider = True
+    else:
+        raise UnauthorizedError("OAuth authorization code is required.")
 
     if not provider_uid or not raw_email:
         raise UnauthorizedError("OAuth identity payload missing verified subject or email.")
@@ -872,12 +1067,14 @@ async def oauth_callback(
             user = session.get(UserDB, oauth_row.user_id)
         else:
             user = session.exec(select(UserDB).where(UserDB.email == email)).first()
+            if user and not email_verified_by_provider:
+                raise ForbiddenError("Provider email must be verified before linking to an existing account.")
             if not user:
                 user = UserDB(
                     email=email,
                     full_name=full_name.strip() or email.split("@")[0],
                     password_hash=None,
-                    email_verified=True,
+                    email_verified=email_verified_by_provider,
                 )
                 session.add(user)
                 session.flush()
@@ -982,6 +1179,11 @@ async def change_email(
         if not payload.otp_code:
             code = _create_otp(session, user.id, new_email, "change_email")
             session.commit()
+            await _send_email_async(
+                new_email,
+                "Confirm your new Tailored email",
+                f"Your email change verification code is: {code}\n\nExpires in 15 minutes.",
+            )
             resp: Dict[str, Any] = {"verification_required": True}
             if settings.environment == "development":
                 resp["dev_otp"] = code
@@ -996,8 +1198,16 @@ async def change_email(
             )
             .order_by(OtpVerificationDB.created_at.desc())
         ).first()
+        if otp and otp.attempts >= MAX_OTP_ATTEMPTS:
+            raise HTTPException(status_code=429, detail="Too many failed verification attempts. Request a new code.")
         if not otp or otp.code_hash != hash_token(payload.otp_code.strip()):
+            if otp:
+                otp.attempts += 1
+                session.add(otp)
+                session.commit()
             raise UnauthorizedError("Invalid email verification code.")
+        if _is_expired(otp.expires_at):
+            raise UnauthorizedError("Email verification code expired.")
         otp.consumed_at = utc_now()
         user.email = new_email
         user.updated_at = utc_now()
@@ -1254,11 +1464,14 @@ async def request_gdpr_export(
     request: Request, ctx: RequestContext = Depends(require_user)
 ) -> Dict[str, Any]:
     client: InternalHttpClient = request.app.state.internal_http
-    resp = await client.post(
-        f"{settings.documents_service_url}/internal/documents/gdpr-export",
-        headers={"X-User-Id": ctx.user_id},
-        json={"user_id": ctx.user_id, "email": ""},
-    )
+    try:
+        resp = await client.post(
+            f"{settings.documents_service_url}/internal/documents/gdpr-export",
+            headers={"X-User-Id": ctx.user_id},
+            json={"user_id": ctx.user_id, "email": ""},
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Documents service unavailable: {exc}")
     if resp.status_code >= 400:
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
     return resp.json()
@@ -1269,10 +1482,13 @@ async def get_gdpr_export(
     export_id: str, request: Request, ctx: RequestContext = Depends(require_user)
 ) -> Any:
     client: InternalHttpClient = request.app.state.internal_http
-    resp = await client.get(
-        f"{settings.documents_service_url}/internal/documents/gdpr-export/{export_id}",
-        headers={"X-User-Id": ctx.user_id},
-    )
+    try:
+        resp = await client.get(
+            f"{settings.documents_service_url}/internal/documents/gdpr-export/{export_id}",
+            headers={"X-User-Id": ctx.user_id},
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Documents service unavailable: {exc}")
     if resp.status_code >= 400:
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
     if resp.headers.get("content-type", "").startswith("application/zip"):
@@ -1300,8 +1516,10 @@ async def erase_account(
         user = session.get(UserDB, ctx.user_id)
         if not user:
             raise NotFoundError("User not found.")
-        if user.password_hash and payload.password and not verify_password(payload.password, user.password_hash):
-            raise UnauthorizedError("Incorrect password confirmation.")
+        if user.password_hash:
+            pw_ok = bool(payload.password and await asyncio.to_thread(verify_password, payload.password, user.password_hash))
+            if not pw_ok:
+                raise UnauthorizedError("Incorrect password confirmation.")
 
         sessions = session.exec(select(UserSessionDB).where(UserSessionDB.user_id == user.id)).all()
         for s in sessions:
