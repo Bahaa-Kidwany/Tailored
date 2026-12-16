@@ -473,7 +473,11 @@ async def save_onboarding_step(
 
 @app.post("/api/v1/profiles/parse-latex")
 @audit_feature(feature_key="onboarding.latex_drop.parse", resource_type="latex_cv", action="parse")
-async def parse_latex_cv(payload: ParseLatexRequest, request: Request) -> Dict[str, Any]:
+async def parse_latex_cv(
+    payload: ParseLatexRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
     parsed = latex_parser.parse(payload.latex_content)
     return {
         "success": True,

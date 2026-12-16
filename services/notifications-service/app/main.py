@@ -111,6 +111,7 @@ async def _create_and_push_notif(
     pipeline_id: Optional[str] = None,
     dedup_key: Optional[str] = None,
     fit_score: Optional[float] = None,
+    recipient_email: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     with Session(engine) as session:
         rule = session.get(NotificationRuleDB, user_id)
@@ -146,7 +147,7 @@ async def _create_and_push_notif(
         )
         session.add(row)
         session.flush()
-        dispatch_status = await asyncio.to_thread(_send_notif_email_sync, title, subtitle, "")
+        dispatch_status = await asyncio.to_thread(_send_notif_email_sync, title, subtitle, recipient_email or "")
         session.add(
             EmailDispatchLogDB(
                 user_id=user_id,
@@ -317,6 +318,23 @@ async def lifespan(app: FastAPI):
                             pipeline_id=item["id"],
                             dedup_key=f"overdue_7d:{item['id']}",
                         )
+                with Session(engine) as session:
+                    digest_rules = session.exec(
+                        select(NotificationRuleDB)
+                        .where(NotificationRuleDB.digest_cadence == "daily_9am")
+                        .with_for_update(skip_locked=True)
+                    ).all()
+                    for dr in digest_rules:
+                        unread_cnt = len(
+                            session.exec(
+                                select(NotificationDB).where(
+                                    NotificationDB.user_id == dr.user_id,
+                                    NotificationDB.read_at.is_(None),
+                                )
+                            ).all()
+                        )
+                        if unread_cnt > 0:
+                            logger.debug("Daily digest pending for user=%s unread=%s", dr.user_id, unread_cnt)
             except Exception as exc:
                 logger.warning("Overdue follow-up check skipped: %s", exc)
             try:

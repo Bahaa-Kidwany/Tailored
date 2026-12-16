@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import html
 import io
 import json
 import logging
@@ -11,8 +13,11 @@ from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import boto3
+import httpx
 from botocore.client import Config as BotoConfig
+from botocore.exceptions import ClientError
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, delete
 from sqlmodel import Session, SQLModel, select
@@ -39,10 +44,22 @@ from tailored_kit.telemetry_otel.setup import get_current_trace_context
 
 from app.models import (
     DocumentVersionDB,
+    EmailConnectionDB,
     FrozenApplicationSnapshotDB,
     GdprExportJobDB,
     GeneratedDocumentDB,
+    SentEmailLogDB,
     utc_now,
+)
+from app.outbound_email import (
+    connect_email as email_connect,
+    create_google_oauth_url,
+    disconnect_email as email_disconnect,
+    get_connection_status as email_status,
+    handle_google_oauth_callback,
+    send_cover_letter_email as email_send_cover_letter,
+    send_test_email as email_send_test,
+    verify_saved_connection as email_verify,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,6 +85,8 @@ DOCS_TABLES = [
     DocumentVersionDB.__table__,
     FrozenApplicationSnapshotDB.__table__,
     GdprExportJobDB.__table__,
+    EmailConnectionDB.__table__,
+    SentEmailLogDB.__table__,
     OutboxEvent.__table__,
     ProcessedEvent.__table__,
 ]
@@ -79,7 +98,7 @@ def _s3_client():
         endpoint_url=settings.minio_endpoint,
         aws_access_key_id=settings.minio_root_user,
         aws_secret_access_key=settings.minio_root_password,
-        config=BotoConfig(signature_version="s3v4"),
+        config=BotoConfig(signature_version="s3v4", connect_timeout=5, read_timeout=20),
         region_name="us-east-1",
     )
 
@@ -233,9 +252,10 @@ async def _apply_tailoring_with_llm(
             if rat:
                 diffs[0]["rationale"] = rat
             if tb and "\\section{Profile}" in tailored:
+                safe_tex = tb[:200].replace("&", "\\&").replace("$", "\\$").replace("#", "\\#").replace("_", "\\_")
                 tailored = tailored.replace(
                     "\\section{Profile}",
-                    f"\\section{{Profile}}\n% LLM Tailored Focus: {tb[:200]}",
+                    f"\\section{{Profile}}\n\\textbf{{Target Focus:}} {safe_tex}\\\\[2pt]",
                     1,
                 )
         except Exception:
@@ -497,16 +517,19 @@ async def create_cv_fit(
     hold_idem = idempotency_key or f"hold_{ctx.user_id}_{doc_id}"
 
     # 3. Place 1-credit Hold in billing-service
-    hold_resp = await client.post(
-        f"{settings.billing_service_url}/internal/credits/hold",
-        json={
-            "user_id": ctx.user_id,
-            "amount": 1,
-            "reason": "cv_tailor",
-            "doc_id": doc_id,
-            "idempotency_key": hold_idem,
-        },
-    )
+    try:
+        hold_resp = await client.post(
+            f"{settings.billing_service_url}/internal/credits/hold",
+            json={
+                "user_id": ctx.user_id,
+                "amount": 1,
+                "reason": "cv_tailor",
+                "doc_id": doc_id,
+                "idempotency_key": hold_idem,
+            },
+        )
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"Billing service unavailable: {exc}")
     if hold_resp.status_code == 402:
         raise InsufficientCreditsError(
             "Tailoring a new CV requires 1 credit.",
@@ -782,16 +805,19 @@ async def draft_cover_letter(
     doc_id = f"cl_{uuid4().hex[:12]}"
     hold_idem = idempotency_key or f"hold_cl_{ctx.user_id}_{doc_id}"
 
-    hold_resp = await client.post(
-        f"{settings.billing_service_url}/internal/credits/hold",
-        json={
-            "user_id": ctx.user_id,
-            "amount": 1,
-            "reason": "cover_letter",
-            "doc_id": doc_id,
-            "idempotency_key": hold_idem,
-        },
-    )
+    try:
+        hold_resp = await client.post(
+            f"{settings.billing_service_url}/internal/credits/hold",
+            json={
+                "user_id": ctx.user_id,
+                "amount": 1,
+                "reason": "cover_letter",
+                "doc_id": doc_id,
+                "idempotency_key": hold_idem,
+            },
+        )
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"Billing service unavailable: {exc}")
     if hold_resp.status_code == 402:
         raise InsufficientCreditsError("Drafting a cover letter requires 1 credit.")
     if hold_resp.status_code >= 400:
@@ -845,10 +871,13 @@ async def draft_cover_letter(
         session.commit()
         session.refresh(doc)
 
-    await client.post(
-        f"{settings.billing_service_url}/internal/credits/commit",
-        json={"hold_id": hold_id, "reason": "cover_letter_completed"},
-    )
+    try:
+        await client.post(
+            f"{settings.billing_service_url}/internal/credits/commit",
+            json={"hold_id": hold_id, "reason": "cover_letter_completed"},
+        )
+    except httpx.RequestError as exc:
+        logger.warning("Billing commit delayed for hold %s: %s", hold_id, exc)
     return _doc_to_detail(doc)
 
 
@@ -908,6 +937,181 @@ async def download_cover_letter(doc_id: str, ctx: RequestContext = Depends(requi
             media_type="text/markdown",
             headers={"Content-Disposition": f'attachment; filename="Cover_Letter_{doc_id}.md"'},
         )
+
+
+class ConnectEmailRequest(BaseModel):
+    email_address: str
+    password: str
+    provider: str = "gmail"
+    display_name: str = ""
+    smtp_host: Optional[str] = None
+    smtp_port: Optional[int] = None
+    use_tls: Optional[bool] = None
+    smtp_username: Optional[str] = None
+
+
+class SendCoverLetterEmailRequest(BaseModel):
+    to_email: str
+    subject: str
+    body_text: str
+    cc_self: bool = False
+    cv_doc_id: Optional[str] = None
+    cover_letter_doc_id: Optional[str] = None
+    attachment_filename: Optional[str] = None
+    attachment_base64: Optional[str] = None
+
+
+@app.get("/api/v1/cover-letter/email/connection")
+async def get_cover_letter_email_connection(ctx: RequestContext = Depends(require_user)) -> Dict[str, Any]:
+    with Session(engine) as session:
+        return email_status(session, user_id=ctx.user_id)
+
+
+@app.post("/api/v1/cover-letter/email/connect")
+async def connect_cover_letter_email(
+    payload: ConnectEmailRequest,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        try:
+            return email_connect(
+                session,
+                user_id=ctx.user_id,
+                email_address=payload.email_address,
+                password=payload.password,
+                provider=payload.provider,
+                display_name=payload.display_name,
+                smtp_host=payload.smtp_host,
+                smtp_port=payload.smtp_port,
+                use_tls=payload.use_tls,
+                smtp_username=payload.smtp_username,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/v1/cover-letter/email/verify")
+async def verify_cover_letter_email(ctx: RequestContext = Depends(require_user)) -> Dict[str, Any]:
+    with Session(engine) as session:
+        try:
+            return email_verify(session, user_id=ctx.user_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/v1/cover-letter/email/test")
+async def test_cover_letter_email(ctx: RequestContext = Depends(require_user)) -> Dict[str, Any]:
+    with Session(engine) as session:
+        try:
+            return email_send_test(session, user_id=ctx.user_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.delete("/api/v1/cover-letter/email/connection")
+async def disconnect_cover_letter_email(ctx: RequestContext = Depends(require_user)) -> Dict[str, Any]:
+    with Session(engine) as session:
+        return email_disconnect(session, user_id=ctx.user_id)
+
+
+@app.post("/api/v1/cover-letter/email/send")
+@audit_feature(feature_key="studio.cl.send", resource_type="cover_letter", action="send")
+async def send_cover_letter_via_email(
+    payload: SendCoverLetterEmailRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    def _load_s3_pdf(key: str) -> Optional[bytes]:
+        try:
+            obj = _s3_client().get_object(Bucket="cv-artifacts", Key=key)
+            return obj["Body"].read()
+        except Exception as exc:
+            logger.warning("Failed to load PDF attachment from MinIO (%s): %s", key, exc)
+            return None
+
+    with Session(engine) as session:
+        try:
+            return email_send_cover_letter(
+                session,
+                user_id=ctx.user_id,
+                to_email=payload.to_email,
+                subject=payload.subject,
+                body_text=payload.body_text,
+                cc_self=payload.cc_self,
+                cv_doc_id=payload.cv_doc_id,
+                cover_letter_doc_id=payload.cover_letter_doc_id,
+                attachment_filename=payload.attachment_filename,
+                attachment_base64=payload.attachment_base64,
+                s3_loader=_load_s3_pdf,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/v1/cover-letter/email/oauth/google/start")
+async def start_google_email_oauth(
+    request: Request,
+    return_origin: str = Query(default="http://localhost:5174"),
+    ctx: RequestContext = Depends(require_user),
+) -> Dict[str, Any]:
+    origin = (return_origin or "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    redirect_uri = f"{origin}/api/v1/cover-letter/email/oauth/google/callback"
+    try:
+        auth_url = create_google_oauth_url(
+            user_id=ctx.user_id,
+            return_origin=origin,
+            redirect_uri=redirect_uri,
+        )
+        return {"auth_url": auth_url, "redirect_uri": redirect_uri}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _safe_return_origin(origin: Optional[str]) -> str:
+    clean = (origin or "").strip().rstrip("/")
+    if not clean:
+        return ""
+    allowed = set(settings.cors_allow_origins or [])
+    if "*" in allowed or clean in allowed:
+        return clean
+    return ""
+
+
+def _safe_json_for_script(obj: Dict[str, Any]) -> str:
+    return json.dumps(obj).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+@app.get("/api/v1/cover-letter/email/oauth/google/callback", response_class=HTMLResponse)
+async def google_email_oauth_callback(
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+) -> HTMLResponse:
+    if error:
+        payload = _safe_json_for_script({"type": "tailored_email_oauth", "ok": False, "error": "Google OAuth cancelled"})
+        return HTMLResponse(
+            f"<html><body><script>if(window.opener){{window.opener.postMessage({payload},'*');window.close();}}else{{window.location='/cover-letters';}}</script><p>Authentication cancelled. You can close this window.</p></body></html>"
+        )
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Missing code or state from Google OAuth callback.")
+    with Session(engine) as session:
+        try:
+            return_origin, email_addr = handle_google_oauth_callback(session, code=code, state=state)
+            safe_origin = _safe_return_origin(return_origin)
+            target_url = f"{safe_origin}/cover-letters?email_connected=1" if safe_origin else "/cover-letters?email_connected=1"
+            safe_email = html.escape(email_addr)
+            payload = _safe_json_for_script({"type": "tailored_email_oauth", "ok": True, "email": email_addr})
+            return HTMLResponse(
+                f"<html><body style='font-family:sans-serif;padding:24px'><p>Connected {safe_email}. Closing window...</p>"
+                f"<script>if(window.opener){{window.opener.postMessage({payload},'*');window.close();}}else{{window.location={_safe_json_for_script(target_url)};}}</script></body></html>"
+            )
+        except ValueError:
+            payload = _safe_json_for_script({"type": "tailored_email_oauth", "ok": False, "error": "Email connection failed."})
+            return HTMLResponse(
+                f"<html><body style='font-family:sans-serif;padding:24px'><p>Email connection failed. Please try again.</p>"
+                f"<script>if(window.opener){{window.opener.postMessage({payload},'*');window.close();}}</script></body></html>",
+                status_code=400,
+            )
 
 
 # --- Internal Freeze Snapshot & GDPR Export ---
@@ -1014,9 +1218,15 @@ async def internal_get_gdpr_export(
         job = session.get(GdprExportJobDB, export_id)
         if not job or (x_user_id and job.user_id != x_user_id):
             raise NotFoundError("GDPR export archive not found.")
-        obj = _s3_client().get_object(Bucket="gdpr-exports", Key=job.zip_object_key)
+        try:
+            obj = await asyncio.to_thread(
+                lambda: _s3_client().get_object(Bucket="gdpr-exports", Key=job.zip_object_key)
+            )
+            data_bytes = obj["Body"].read()
+        except ClientError:
+            raise NotFoundError("GDPR export archive missing from object store.")
         return Response(
-            content=obj["Body"].read(),
+            content=data_bytes,
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="tailored_export_{export_id}.zip"'},
         )

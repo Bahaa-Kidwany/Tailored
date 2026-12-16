@@ -123,6 +123,51 @@ def normalize_section_key(raw_key_or_title: str) -> str:
     return s
 
 
+def resolve_verified_headline_title(
+    persona: Optional[CareerPersona],
+    job_title: Optional[str],
+    base_cv_latex: Optional[str] = None,
+    user_memories: Optional[List[str]] = None,
+) -> str:
+    """
+    Zero-Fabrication Headline Resolver:
+    Returns `job_title` ONLY if it is backed by the candidate's Master Profile
+    (`target_title`, `alternative_titles`, `experience_highlights`), `base_cv_latex`,
+    or `user_memories`. Otherwise strictly returns the candidate's verified `persona.target_title`.
+    Never invents or adopts an unverified target job title to inflate fit score.
+    """
+    fallback_title = (
+        persona.target_title.strip()
+        if persona and persona.target_title and persona.target_title.strip()
+        else "AI & Data Engineer"
+    )
+    if not job_title or not job_title.strip():
+        return fallback_title
+
+    cleaned_target = clean_target_job_title(job_title, fallback_title=fallback_title)
+    target_low = cleaned_target.lower().strip()
+    if not target_low:
+        return fallback_title
+
+    if persona:
+        candidates = [persona.target_title or "", *(persona.alternative_titles or [])]
+        for exp in persona.experience_highlights or []:
+            candidates.append(exp.role or "")
+        for cand in candidates:
+            c_low = (cand or "").strip().lower()
+            if c_low and (c_low == target_low or target_low in c_low):
+                return cleaned_target
+
+    if base_cv_latex and target_low in base_cv_latex.lower():
+        return cleaned_target
+
+    for mem in user_memories or []:
+        if target_low in (mem or "").lower():
+            return cleaned_target
+
+    return fallback_title
+
+
 def strip_leading_role_from_bio(bio: str, persona_title: Optional[str] = None) -> str:
     """
     Removes any leading role title prefix from `bio` (e.g. 'Data Engineer with a proven track record...'
@@ -325,6 +370,22 @@ def enforce_mandatory_section_plan(
             )
         )
 
+    if profile and profile.custom_sections:
+        for custom_sec in profile.custom_sections:
+            c_title = (custom_sec.section_title or "").strip()
+            if not c_title:
+                continue
+            c_key = f"custom_{re.sub(r'[^a-z0-9]+', '_', c_title.lower()).strip('_') or 'section'}"
+            parsed_items.append(
+                CvSectionItem(
+                    section_key=c_key,
+                    section_title=c_title,
+                    is_mandatory=False,
+                    rationale=f"User-added custom section '{c_title}' formatted in cv(1)(1).tex style.",
+                    structure_directive="Standard cv(1)(1).tex section heading with anti-split minipage guard.",
+                )
+            )
+
     section_order = [item.section_key for item in parsed_items]
     skills_strategy = (
         raw_plan.get("skills_structure_strategy")
@@ -402,10 +463,15 @@ def _build_preamble() -> List[str]:
         r"\raggedright",
         r"\setlength{\tabcolsep}{0in}",
         "",
+        r"% Anti-Split & Anti-Orphan Pagination Guards",
+        r"\widowpenalty=10000",
+        r"\clubpenalty=10000",
+        r"\displaywidowpenalty=10000",
+        "",
         r"% Sections formatting",
         r"\titleformat{\section}{",
         r"  \vspace{-4pt}\scshape\raggedright\large\bfseries",
-        r"}{}{0em}{}[\color{black}\titlerule \vspace{10pt}]",
+        r"}{}{0em}{}[\color{black}\titlerule \vspace{10pt}\nopagebreak]",
         "",
         r"% Ensure that generate pdf is machine readable/ATS parsable",
         r"\pdfgentounicode=1",
@@ -476,6 +542,14 @@ def _build_preamble() -> List[str]:
     ]
 
 
+def _wrap_keep_together(block_lines: List[str], trailing_space: str = "6pt") -> List[str]:
+    """Wraps a LaTeX block in a full-width minipage so it never splits across pages."""
+    if not block_lines:
+        return []
+    end_line = rf"\end{{minipage}}\par\vspace{{{trailing_space}}}" if trailing_space else r"\end{minipage}\par"
+    return [r"\noindent\begin{minipage}{\textwidth}", *block_lines, end_line, ""]
+
+
 def _format_achievement_with_bold_lead_and_stack(raw_ach: str) -> Tuple[str, Optional[str]]:
     """
     Splits an achievement string into:
@@ -502,35 +576,12 @@ def _format_achievement_with_bold_lead_and_stack(raw_ach: str) -> Tuple[str, Opt
 
 
 def _infer_default_stack_for_bullet(bullet_text: str, company: str) -> Optional[str]:
-    """Provides verified stack lines from cv(1)(1).tex if the profile was saved before Stack extraction."""
-    low = bullet_text.lower()
-    if "financial model automation pipeline" in low:
-        return "Python, OpenPyXL, Dagster, Vertex AI"
-    if "interactive market intelligence platform" in low:
-        return "Next.js, TypeScript, Python, PostgreSQL, Git"
-    if "data automation pipeline" in low:
-        return "LLM APIs, TypeScript, PostgreSQL, BeautifulSoup, Selenium"
-    if "financial data orchestration" in low:
-        return "TypeScript, LLM APIs, PostgreSQL, Git, Weaviate, Huggingface, Ollama"
+    """Optional stack inference hook; returns None unless explicitly provided by profile data."""
     return None
 
 
 def _infer_default_role_intro(company: str, role: str) -> Optional[str]:
-    """Provides the verified role intro paragraph from cv(1)(1).tex when matching Angelsta or Multiples."""
-    comp_low = company.lower()
-    if "angelsta" in comp_low:
-        return (
-            "Spearheading data engineering initiatives, focusing on building scalable infrastructure that supports "
-            "advanced analytics and machine learning workflows. Designed and developed automated data planning systems "
-            "to optimize pipeline reliability and data delivery."
-        )
-    if "multiples" in comp_low:
-        return (
-            "As the sole data specialist in the company, led end-to-end data architecture, ETL operations, and data "
-            "management to support strategic decision-making and market intelligence generation. Designed automated "
-            "workflows and scalable analytics pipelines that significantly improved reporting efficiency, data "
-            "reliability, and insight delivery."
-        )
+    """Optional role intro hook; returns None unless explicitly provided by profile data."""
     return None
 
 
@@ -573,8 +624,7 @@ def _build_categorized_skill_rows(
             unique_skills.append(s_clean)
 
     if not unique_skills:
-        fallback = ", ".join(priority_skills or ["Python", "SQL", "PyTorch", "FastAPI", "Docker"])
-        return [rf"\textbf{{Core Technical Stack:}} {escape_latex(fallback)} \\"]
+        return []
 
     # Partition unique_skills into the 6 canonical cv(1)(1).tex categories without duplication
     buckets: Dict[str, List[str]] = {
@@ -727,30 +777,23 @@ def _render_section_block(
             job_description=job_description,
             priority_skills=priority_skills,
         )
-        lines.extend([
+        prof_block = [
             f"%-----------{title_escaped}-----------",
-            r"\needspace{6\baselineskip}",
             rf"\section{{{title_escaped}}}",
             r"\begin{justify}",
             rf"\textbf{{{target_title_escaped}}} {escape_latex(bio_body)}",
-            r"\vspace{-15pt}",
             r"\end{justify}",
-            "",
-        ])
-        return lines
+        ]
+        return _wrap_keep_together(prof_block, trailing_space="8pt")
 
     if key == "experience":
         if not persona or not persona.experience_highlights:
             return []
-        lines.extend([
-            r"%-----------EXPERIENCE-----------",
-            r"\vspace{10pt}",
-            r"\needspace{6\baselineskip}",
-            rf"\section{{{title_escaped}}}",
-            r"  \resumeSubHeadingListStart",
-            "",
-        ])
-        for exp_idx, exp in enumerate(persona.experience_highlights):
+        total_bullets = sum(len(exp.achievements or []) for exp in persona.experience_highlights)
+        is_compact = len(persona.experience_highlights) <= 2 and total_bullets <= 10
+
+        entry_blocks: List[List[str]] = []
+        for exp in persona.experience_highlights:
             company = escape_latex(exp.company)
             role = escape_latex(exp.role)
             dates = escape_latex(f"{exp.start_date} -- {exp.end_date}")
@@ -762,20 +805,20 @@ def _render_section_block(
             else:
                 role_intro = _infer_default_role_intro(exp.company, exp.role)
 
-            lines.extend([
+            eb: List[str] = [
                 r"    \resumeSubheading",
                 rf"      {{{role}, {company}}}{{{dates}}}",
                 r"           {}{}",
-            ])
+            ]
             if role_intro:
-                lines.append(f"    {escape_latex(role_intro)}")
-                lines.append("")
+                eb.append(f"    {escape_latex(role_intro)}")
+                eb.append("")
 
             if raw_achievements:
                 is_instructor = "instructor" in exp.role.lower()
                 if not is_instructor:
-                    lines.append(r"    \textbf{Key achievements:}")
-                lines.extend([
+                    eb.append(r"    \textbf{Key achievements:}")
+                eb.extend([
                     r"      \resumeItemListStart",
                     r"            \vspace{10pt}",
                 ])
@@ -783,20 +826,44 @@ def _render_section_block(
                     formatted_ach, stack_str = _format_achievement_with_bold_lead_and_stack(ach)
                     if not stack_str:
                         stack_str = _infer_default_stack_for_bullet(ach, exp.company)
-                    lines.append(rf"    \resumeItem{{{formatted_ach}}}")
+                    eb.append(rf"    \resumeItem{{{formatted_ach}}}")
                     if stack_str:
-                        lines.extend([
+                        eb.extend([
                             r"    \begin{itemize}",
                             rf"  \item \textbf{{Stack: {escape_latex(stack_str)}}}",
                             r"\end{itemize}",
                         ])
-                lines.append(r"      \resumeItemListEnd")
-            if exp_idx < len(persona.experience_highlights) - 1:
-                lines.append(r"    \vspace{10pt}")
-        lines.extend([
+                eb.append(r"      \resumeItemListEnd")
+            entry_blocks.append(eb)
+
+        if is_compact:
+            sec_lines = [
+                r"%-----------EXPERIENCE-----------",
+                rf"\section{{{title_escaped}}}",
+                r"  \resumeSubHeadingListStart",
+            ]
+            for idx, eb in enumerate(entry_blocks):
+                sec_lines.extend(eb)
+                if idx < len(entry_blocks) - 1:
+                    sec_lines.append(r"    \vspace{10pt}")
+            sec_lines.append(r"  \resumeSubHeadingListEnd")
+            return _wrap_keep_together(sec_lines, trailing_space="8pt")
+
+        first_block = [
+            r"%-----------EXPERIENCE-----------",
+            rf"\section{{{title_escaped}}}",
+            r"  \resumeSubHeadingListStart",
+            *entry_blocks[0],
             r"  \resumeSubHeadingListEnd",
-            "",
-        ])
+        ]
+        lines.extend(_wrap_keep_together(first_block, trailing_space="8pt"))
+        for eb in entry_blocks[1:]:
+            next_block = [
+                r"  \resumeSubHeadingListStart",
+                *eb,
+                r"  \resumeSubHeadingListEnd",
+            ]
+            lines.extend(_wrap_keep_together(next_block, trailing_space="8pt"))
         return lines
 
     if key == "projects":
@@ -808,33 +875,57 @@ def _render_section_block(
         if not non_grad_projects:
             non_grad_projects = list(persona.featured_projects)
 
-        lines.extend([
-            r"%-----------PROJECTS-----------",
-            r"\needspace{6\baselineskip}",
-            rf"\section{{{title_escaped}}}",
-            r"    \vspace{10pt}",
-            r"    \resumeSubHeadingListStart",
-        ])
-        for p_idx, prj in enumerate(non_grad_projects):
+        total_proj_bullets = sum(len(_split_project_bullets(p.summary)) for p in non_grad_projects)
+        is_compact = len(non_grad_projects) <= 2 and total_proj_bullets <= 10
+
+        proj_blocks: List[List[str]] = []
+        for prj in non_grad_projects:
             name = escape_latex(prj.name.replace(" - ", " -- "))
             tech = escape_latex(", ".join(prj.tech_stack)) if prj.tech_stack else ""
-            heading_left = rf"\textbf{{{name}}}" + (rf" $|$ \emph{{{tech}}}" if tech else "")
-            lines.extend([
+            link_part = ""
+            if getattr(prj, "link", None):
+                link_part = rf" $|$ {{\href{{{escape_latex(prj.link)}}}{{Link {{\scriptsize\faLink}}}}}}"
+            heading_left = rf"\textbf{{{name}}}" + (rf" $|$ \emph{{{tech}}}" if tech else "") + link_part
+            pb = [
                 r"      \resumeProjectHeading",
                 rf"         {{{heading_left}}}{{}}",
                 r"          \resumeItemListStart",
-            ])
+            ]
             for b in _split_project_bullets(prj.summary):
-                lines.append(rf"            \resumeItem{{{escape_latex(b)}}}")
-            lines.append(r"          \resumeItemListEnd")
-            if p_idx < len(non_grad_projects) - 1:
-                lines.append(r"          \vspace{-12pt}")
-                lines.append("")
-        lines.extend([
-            r"    \resumeSubHeadingListEnd",
+                pb.append(rf"            \resumeItem{{{escape_latex(b)}}}")
+            pb.append(r"          \resumeItemListEnd")
+            proj_blocks.append(pb)
+
+        if is_compact:
+            sec_lines = [
+                r"%-----------PROJECTS-----------",
+                rf"\section{{{title_escaped}}}",
+                r"    \vspace{10pt}",
+                r"    \resumeSubHeadingListStart",
+            ]
+            for p_idx, pb in enumerate(proj_blocks):
+                sec_lines.extend(pb)
+                if p_idx < len(proj_blocks) - 1:
+                    sec_lines.append(r"          \vspace{10pt}")
+            sec_lines.append(r"    \resumeSubHeadingListEnd")
+            return _wrap_keep_together(sec_lines, trailing_space="8pt")
+
+        first_block = [
+            r"%-----------PROJECTS-----------",
+            rf"\section{{{title_escaped}}}",
             r"    \vspace{10pt}",
-            "",
-        ])
+            r"    \resumeSubHeadingListStart",
+            *proj_blocks[0],
+            r"    \resumeSubHeadingListEnd",
+        ]
+        lines.extend(_wrap_keep_together(first_block, trailing_space="8pt"))
+        for pb in proj_blocks[1:]:
+            next_block = [
+                r"    \resumeSubHeadingListStart",
+                *pb,
+                r"    \resumeSubHeadingListEnd",
+            ]
+            lines.extend(_wrap_keep_together(next_block, trailing_space="8pt"))
         return lines
 
     if key == "skills":
@@ -843,31 +934,28 @@ def _render_section_block(
             clean_role=clean_role,
             priority_skills=priority_skills,
         )
-        lines.extend([
+        sec_lines = [
             r"%-----------Technical SKILLS-----------",
-            r"\needspace{6\baselineskip}",
             rf"\section{{{title_escaped}}}",
             r"\begin{itemize}[leftmargin=0.15in, label={}]",
             r"    \normalsize{\item{",
-        ])
+        ]
         for idx, sr in enumerate(skill_rows):
-            lines.append(sr)
+            sec_lines.append(sr)
             if idx < len(skill_rows) - 1:
-                lines.append(r"\vspace{6pt}")
-        lines.extend([
+                sec_lines.append(r"\vspace{6pt}")
+        sec_lines.extend([
             r"    }}",
             r"\end{itemize}",
-            "",
         ])
-        return lines
+        return _wrap_keep_together(sec_lines, trailing_space="8pt")
 
     if key == "education":
-        lines.extend([
+        sec_lines = [
             r"%-----------EDUCATION-----------",
-            r"\needspace{6\baselineskip}",
             rf"\section{{{title_escaped}}}",
             r"  \resumeSubHeadingListStart",
-        ])
+        ]
         edu_city_line = "Cairo, Egypt"
         if profile.residence_and_mobility and profile.residence_and_mobility.current_residence:
             co = profile.residence_and_mobility.current_residence.get("country", "Egypt")
@@ -885,23 +973,22 @@ def _render_section_block(
                 year_str = str(edu.graduation_year or "")
                 if year_str == "2023" and "e-learning" in inst.lower():
                     year_str = "2019 -- 2023"
-                lines.extend([
+                sec_lines.extend([
                     r"    \resumeSubheading",
                     rf"      {{{escape_latex(full_deg)}}}{{{escape_latex(year_str)}}}",
                     rf"      {{{inst}}}{{{edu_city_line}}}",
                 ])
-            lines.append(r"  \resumeSubHeadingListEnd")
+            sec_lines.append(r"  \resumeSubHeadingListEnd")
             if profile.education[0].grade_or_gpa:
-                lines.append(f"  Grade: {escape_latex(profile.education[0].grade_or_gpa)}")
+                sec_lines.append(f"  Grade: {escape_latex(profile.education[0].grade_or_gpa)}")
         else:
-            lines.extend([
+            sec_lines.extend([
                 r"    \resumeSubheading",
                 r"      {B.S. in Computer Science \& Engineering}{}",
                 rf"      {{University}}{{{edu_city_line}}}",
                 r"  \resumeSubHeadingListEnd",
             ])
 
-        # Render Graduation Project inside Education just like cv(1)(1).tex
         grad_projects = (
             [p for p in persona.featured_projects if "graduation project" in p.name.lower()]
             if persona and persona.featured_projects
@@ -909,7 +996,7 @@ def _render_section_block(
         )
         for gp in grad_projects:
             clean_gp_name = re.sub(r"\(\s*graduation\s+project\s*\)", "", gp.name, flags=re.IGNORECASE).strip()
-            lines.extend([
+            sec_lines.extend([
                 r"  \vspace{10pt}",
                 r"  \resumeSubHeadingListStart",
                 r"      \resumeProjectHeading",
@@ -917,26 +1004,24 @@ def _render_section_block(
                 r"          \resumeItemListStart",
             ])
             for b in _split_project_bullets(gp.summary):
-                lines.append(rf"            \resumeItem{{{escape_latex(b)}}}")
+                sec_lines.append(rf"            \resumeItem{{{escape_latex(b)}}}")
             if gp.tech_stack:
-                lines.append(
+                sec_lines.append(
                     rf"            \resumeItem{{\textbf{{Tech Stack:}} {escape_latex(', '.join(gp.tech_stack))}}}"
                 )
-            lines.extend([
+            sec_lines.extend([
                 r"          \resumeItemListEnd",
                 r"  \resumeSubHeadingListEnd",
             ])
-        lines.append("")
-        return lines
+        return _wrap_keep_together(sec_lines, trailing_space="8pt")
 
     if key == "certificates":
         if not persona or not persona.certifications:
             return []
-        lines.extend([
+        sec_lines = [
             f"%-----------{title_escaped}-----------",
-            r"\needspace{5\baselineskip}",
             rf"\section{{{title_escaped}}}",
-        ])
+        ]
         for cert in persona.certifications:
             c_name = escape_latex(cert.name)
             c_issuer = escape_latex(cert.issuer)
@@ -945,41 +1030,38 @@ def _render_section_block(
                 c_name_tex = rf"\href{{https://www.coursera.org/account/accomplishments/professional-cert/BESTFFX6E9FP}}{{{c_name}}}"
             else:
                 c_name_tex = c_name
-            lines.extend([
+            sec_lines.extend([
                 r"  \resumeSubHeadingListStart",
                 r"    \resumeSubheading",
                 rf"      {{{c_issuer}}}{{}}",
                 rf"      {{{c_name_tex}}}{{{c_date}}}",
                 r"  \resumeSubHeadingListEnd",
             ])
-        lines.append("")
-        return lines
+        return _wrap_keep_together(sec_lines, trailing_space="8pt")
 
     if key == "languages":
         if not profile.languages:
             return []
-        lines.extend([
+        sec_lines = [
             f"%-----------{title_escaped}-----------",
-            r"\needspace{4\baselineskip}",
             rf"\section{{{title_escaped}}}",
-        ])
+        ]
         for idx, lang in enumerate(profile.languages):
-            lines.append(rf"\textbf{{{escape_latex(lang.language)}:}} \textit{{{escape_latex(lang.proficiency)}}}")
+            sec_lines.append(rf"\textbf{{{escape_latex(lang.language)}:}} \textit{{{escape_latex(lang.proficiency)}}}")
             if idx < len(profile.languages) - 1:
-                lines.append(r"\newline")
-                lines.append(r"\newline")
-        lines.append("")
-        return lines
+                sec_lines.append(r"\newline")
+                sec_lines.append(r"\newline")
+        return _wrap_keep_together(sec_lines, trailing_space="8pt")
 
-    if section_item.structure_directive:
-        lines.extend([
+    if section_item.structure_directive and not key.startswith("custom_"):
+        sec_lines = [
             f"%-----------{title_escaped}-----------",
             rf"\section{{{title_escaped}}}",
             r"  \resumeItemListStart",
             rf"    \resumeItem{{{escape_latex(section_item.structure_directive)}}}",
             r"  \resumeItemListEnd",
-            "",
-        ])
+        ]
+        return _wrap_keep_together(sec_lines, trailing_space="8pt")
     return lines
 
 
@@ -990,6 +1072,7 @@ def generate_base_latex_from_profile(
     job_title: Optional[str] = None,
     priority_skills: Optional[List[str]] = None,
     job_description: Optional[str] = None,
+    user_memories: Optional[List[str]] = None,
 ) -> str:
     """
     Synthesizes an ATS-compliant LaTeX resume strictly matching the structure,
@@ -1004,8 +1087,11 @@ def generate_base_latex_from_profile(
     if not persona:
         persona = profile.get_primary_persona() or (profile.career_personas[0] if profile.career_personas else None)
 
-    fallback_persona_title = persona.target_title if persona and persona.target_title else "Data Engineer"
-    clean_role = clean_target_job_title(job_title, fallback_title=fallback_persona_title)
+    clean_role = resolve_verified_headline_title(
+        persona=persona,
+        job_title=job_title,
+        user_memories=user_memories,
+    )
     target_title = escape_latex(clean_role)
 
     current_city = profile.residence_and_mobility.current_residence.get("city", "")
@@ -1043,44 +1129,44 @@ def generate_base_latex_from_profile(
         )
         latex_lines.extend(block_lines)
 
-    # Render any user-defined or LaTeX-extracted Custom Sections
+    # Render any user-defined or LaTeX-extracted Custom Sections with anti-split minipage guards
     if profile.custom_sections:
         for custom_sec in profile.custom_sections:
             c_title = escape_latex(custom_sec.section_title)
-            latex_lines.extend([
+            custom_lines: List[str] = [
                 f"%-----------{c_title}-----------",
                 rf"\section{{{c_title}}}",
-            ])
+            ]
             if custom_sec.items:
-                latex_lines.append(r"  \resumeSubHeadingListStart")
+                custom_lines.append(r"  \resumeSubHeadingListStart")
                 for item in custom_sec.items:
                     it_title = escape_latex(item.title)
                     it_date = escape_latex(item.date or "")
                     it_sub = escape_latex(item.subtitle or "")
                     it_loc = escape_latex(item.location_or_link or "")
                     if it_sub or it_date or it_loc:
-                        latex_lines.append(
+                        custom_lines.append(
                             rf"    \resumeSubheading{{{it_title}}}{{{it_date}}}{{{it_sub}}}{{{it_loc}}}"
                         )
                     else:
-                        latex_lines.append(rf"    \item \textbf{{{it_title}}}")
+                        custom_lines.append(rf"    \item \textbf{{{it_title}}}")
                     if item.bullet_points:
-                        latex_lines.append(r"    \resumeItemListStart")
+                        custom_lines.append(r"    \resumeItemListStart")
                         for b in item.bullet_points:
-                            latex_lines.append(rf"      \resumeItem{{{escape_latex(b)}}}")
-                        latex_lines.append(r"    \resumeItemListEnd")
+                            custom_lines.append(rf"      \resumeItem{{{escape_latex(b)}}}")
+                        custom_lines.append(r"    \resumeItemListEnd")
                     elif item.description:
-                        latex_lines.append(r"    \resumeItemListStart")
-                        latex_lines.append(rf"      \resumeItem{{{escape_latex(item.description)}}}")
-                        latex_lines.append(r"    \resumeItemListEnd")
-                latex_lines.append(r"  \resumeSubHeadingListEnd")
+                        custom_lines.append(r"    \resumeItemListStart")
+                        custom_lines.append(rf"      \resumeItem{{{escape_latex(item.description)}}}")
+                        custom_lines.append(r"    \resumeItemListEnd")
+                custom_lines.append(r"  \resumeSubHeadingListEnd")
             elif custom_sec.content_text:
-                latex_lines.append(r"  \resumeItemListStart")
+                custom_lines.append(r"  \resumeItemListStart")
                 for line in custom_sec.content_text.splitlines():
                     if line.strip():
-                        latex_lines.append(rf"    \resumeItem{{{escape_latex(line.strip())}}}")
-                latex_lines.append(r"  \resumeItemListEnd")
-            latex_lines.append("")
+                        custom_lines.append(rf"    \resumeItem{{{escape_latex(line.strip())}}}")
+                custom_lines.append(r"  \resumeItemListEnd")
+            latex_lines.extend(_wrap_keep_together(custom_lines, trailing_space="8pt"))
 
     latex_lines.append(r"\end{document}")
     return "\n".join(latex_lines)
@@ -1186,9 +1272,14 @@ def enforce_mandatory_sections_in_latex(
         if not persona:
             persona = profile.get_primary_persona()
 
-    clean_role = clean_target_job_title(
-        job_title,
-        fallback_title=(persona.target_title if persona and persona.target_title else "AI & Data Engineer"),
+    clean_role = (
+        resolve_verified_headline_title(
+            persona=persona,
+            job_title=job_title,
+            base_cv_latex=latex_content,
+        )
+        if persona is not None
+        else clean_target_job_title(job_title, fallback_title="AI & Data Engineer")
     )
     name_escaped = escape_latex(profile.personal_info.full_name if profile else "Candidate")
     email_escaped = escape_latex(profile.personal_info.primary_email if profile else "candidate@example.com")
@@ -1221,14 +1312,17 @@ def enforce_mandatory_sections_in_latex(
             clean_role=clean_role,
             priority_skills=parsed_skills,
         )
-        top_injections.extend([
-            r"\section{Profile}",
-            r"\begin{justify}",
-            rf"\textbf{{{role_escaped}}} {escape_latex(bio_body)}",
-            r"\vspace{-15pt}",
-            r"\end{justify}",
-            "",
-        ])
+        top_injections.extend(
+            _wrap_keep_together(
+                [
+                    r"\section{Profile}",
+                    r"\begin{justify}",
+                    rf"\textbf{{{role_escaped}}} {escape_latex(bio_body)}",
+                    r"\end{justify}",
+                ],
+                trailing_space="8pt",
+            )
+        )
         enforced_notes.append("Mandatory section enforced: Profile.")
 
     if top_injections and r"\begin{document}" in repaired:
@@ -1245,15 +1339,19 @@ def enforce_mandatory_sections_in_latex(
             clean_role=clean_role,
             priority_skills=parsed_skills,
         )
-        bottom_injections.extend([
-            r"\section{Technical Skills}",
-            r"\begin{itemize}[leftmargin=0.15in, label={}]",
-            r"    \normalsize{\item{",
-            "\n\\vspace{6pt}\n".join(skill_rows),
-            r"    }}",
-            r"\end{itemize}",
-            "",
-        ])
+        bottom_injections.extend(
+            _wrap_keep_together(
+                [
+                    r"\section{Technical Skills}",
+                    r"\begin{itemize}[leftmargin=0.15in, label={}]",
+                    r"    \normalsize{\item{",
+                    "\n\\vspace{6pt}\n".join(skill_rows),
+                    r"    }}",
+                    r"\end{itemize}",
+                ],
+                trailing_space="8pt",
+            )
+        )
         enforced_notes.append("Mandatory section enforced: Technical Skills.")
 
     if "education" in missing:
@@ -1268,21 +1366,20 @@ def enforce_mandatory_sections_in_latex(
             edu_inst = edu0.institution
             edu_year = str(edu0.graduation_year or "")
         if uses_custom_macros:
-            bottom_injections.extend([
+            edu_block = [
                 r"\section{Education}",
                 r"  \resumeSubHeadingListStart",
                 r"    \resumeSubheading",
                 rf"      {{{escape_latex(edu_deg)}}}{{{escape_latex(edu_year)}}}",
                 rf"      {{{escape_latex(edu_inst)}}}{{{loc_escaped}}}",
                 r"  \resumeSubHeadingListEnd",
-                "",
-            ])
+            ]
         else:
-            bottom_injections.extend([
+            edu_block = [
                 r"\section{Education}",
                 rf"\textbf{{{escape_latex(edu_deg)}}} -- {escape_latex(edu_inst)} \hfill {escape_latex(edu_year)}",
-                "",
-            ])
+            ]
+        bottom_injections.extend(_wrap_keep_together(edu_block, trailing_space="8pt"))
         enforced_notes.append("Mandatory section enforced: Education.")
 
     if bottom_injections and r"\end{document}" in repaired:
