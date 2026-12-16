@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import os
@@ -50,6 +51,29 @@ class LlmClient:
     def is_configured(self) -> bool:
         return bool(self.gemini_api_key or self.openai_api_key)
 
+    async def _post_with_retries(
+        self,
+        url: str,
+        *,
+        timeout: float = 20.0,
+        retry_delays: Tuple[float, ...] = (0.5, 1.0, 2.0),
+        **kwargs: Any,
+    ) -> httpx.Response:
+        retryable_statuses = {429, 500, 502, 503, 504}
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for attempt in range(len(retry_delays) + 1):
+                try:
+                    resp = await client.post(url, **kwargs)
+                    if resp.status_code not in retryable_statuses or attempt == len(retry_delays):
+                        return resp
+                    logger.warning("LLM transient status %s on attempt %s", resp.status_code, attempt + 1)
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    if attempt == len(retry_delays):
+                        raise
+                    logger.warning("LLM transient error on attempt %s: %s", attempt + 1, exc)
+                await asyncio.sleep(retry_delays[attempt])
+        raise RuntimeError("Unreachable retry state")
+
     async def generate_text_with_usage(
         self,
         system_prompt: str,
@@ -83,65 +107,65 @@ class LlmClient:
                 "generationConfig": gen_cfg,
             }
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    resp = await client.post(
-                        url,
-                        params={"key": self.gemini_api_key},
-                        json=payload,
-                    )
-                    if resp.status_code < 400:
-                        data = resp.json()
-                        candidates = data.get("candidates") or []
-                        um = data.get("usageMetadata") or {}
-                        usage = {
-                            "prompt_tokens": int(um.get("promptTokenCount") or 0),
-                            "completion_tokens": int(um.get("candidatesTokenCount") or 0),
-                            "model": g_model,
-                        }
-                        if candidates:
-                            parts = (candidates[0].get("content") or {}).get("parts") or []
-                            text = "".join(str(p.get("text") or "") for p in parts).strip()
-                            if text:
-                                return text, usage
-                    else:
-                        logger.warning("Gemini generateContent returned %s", resp.status_code)
+                resp = await self._post_with_retries(
+                    url,
+                    timeout=20.0,
+                    params={"key": self.gemini_api_key},
+                    json=payload,
+                )
+                if resp.status_code < 400:
+                    data = resp.json()
+                    candidates = data.get("candidates") or []
+                    um = data.get("usageMetadata") or {}
+                    usage = {
+                        "prompt_tokens": int(um.get("promptTokenCount") or 0),
+                        "completion_tokens": int(um.get("candidatesTokenCount") or 0),
+                        "model": g_model,
+                    }
+                    if candidates:
+                        parts = (candidates[0].get("content") or {}).get("parts") or []
+                        text = "".join(str(p.get("text") or "") for p in parts).strip()
+                        if text:
+                            return text, usage
+                else:
+                    logger.warning("Gemini generateContent returned %s", resp.status_code)
             except Exception as exc:
                 logger.warning("Gemini generateContent error: %s", exc)
 
         if self.openai_api_key:
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    oa_body: Dict[str, Any] = {
+                oa_body: Dict[str, Any] = {
+                    "model": o_model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                }
+                if json_mode:
+                    oa_body["response_format"] = {"type": "json_object"}
+                resp = await self._post_with_retries(
+                    "https://api.openai.com/v1/chat/completions",
+                    timeout=20.0,
+                    headers={"Authorization": f"Bearer {self.openai_api_key}"},
+                    json=oa_body,
+                )
+                if resp.status_code < 400:
+                    data = resp.json()
+                    choices = data.get("choices") or []
+                    u = data.get("usage") or {}
+                    usage = {
+                        "prompt_tokens": int(u.get("prompt_tokens") or 0),
+                        "completion_tokens": int(u.get("completion_tokens") or 0),
                         "model": o_model,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
                     }
-                    if json_mode:
-                        oa_body["response_format"] = {"type": "json_object"}
-                    resp = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {self.openai_api_key}"},
-                        json=oa_body,
-                    )
-                    if resp.status_code < 400:
-                        data = resp.json()
-                        choices = data.get("choices") or []
-                        u = data.get("usage") or {}
-                        usage = {
-                            "prompt_tokens": int(u.get("prompt_tokens") or 0),
-                            "completion_tokens": int(u.get("completion_tokens") or 0),
-                            "model": o_model,
-                        }
-                        if choices:
-                            content = ((choices[0].get("message") or {}).get("content") or "").strip()
-                            if content:
-                                return content, usage
-                    else:
-                        logger.warning("OpenAI chat completions returned %s", resp.status_code)
+                    if choices:
+                        content = ((choices[0].get("message") or {}).get("content") or "").strip()
+                        if content:
+                            return content, usage
+                else:
+                    logger.warning("OpenAI chat completions returned %s", resp.status_code)
             except Exception as exc:
                 logger.warning("OpenAI chat completions error: %s", exc)
 

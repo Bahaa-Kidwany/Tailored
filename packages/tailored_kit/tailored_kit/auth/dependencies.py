@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import time
 from fastapi import Request
 
 from tailored_kit.feature_context import get_current_feature_key
@@ -75,13 +76,30 @@ async def require_internal_service(request: Request) -> RequestContext:
     feature_key = get_current_feature_key() or request.headers.get("X-Feature-Key")
     settings = getattr(request.app.state, "settings", None)
     secret = settings.internal_hmac_secret if settings else ""
+    is_prod = bool(getattr(settings, "is_production", False))
     caller = request.headers.get("X-Internal-Service")
     sig = request.headers.get("X-Internal-Sig")
+    ts_raw = request.headers.get("X-Internal-Ts")
     if not caller or not sig or not secret:
         raise UnauthorizedError("Missing internal service authentication.")
-    expected = hmac.new(secret.encode("utf-8"), caller.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, sig):
-        raise UnauthorizedError("Invalid internal service signature.")
+
+    if ts_raw is not None:
+        try:
+            ts_val = int(ts_raw)
+        except ValueError:
+            raise UnauthorizedError("Invalid internal service timestamp.")
+        if abs(int(time.time()) - ts_val) > 300:
+            raise UnauthorizedError("Expired internal service signature.")
+        expected = hmac.new(secret.encode("utf-8"), f"{caller}:{ts_raw}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise UnauthorizedError("Invalid internal service signature.")
+    else:
+        if is_prod:
+            raise UnauthorizedError("Missing internal service timestamp.")
+        expected = hmac.new(secret.encode("utf-8"), caller.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise UnauthorizedError("Invalid internal service signature.")
+
     return RequestContext(
         user_id=request.headers.get("X-User-Id"),
         role="internal",

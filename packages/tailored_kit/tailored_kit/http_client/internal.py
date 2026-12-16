@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import random
+import time
 from typing import Any, Dict, Optional
 
 import httpx
@@ -30,13 +31,15 @@ class InternalHttpClient:
         await self._client.aclose()
 
     def _build_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        ts = str(int(time.time()))
         sig = hmac.new(
             self.hmac_secret.encode("utf-8"),
-            self.caller_service.encode("utf-8"),
+            f"{self.caller_service}:{ts}".encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
         headers: Dict[str, str] = {
             "X-Internal-Service": self.caller_service,
+            "X-Internal-Ts": ts,
             "X-Internal-Sig": sig,
         }
         feature_key = get_current_feature_key()

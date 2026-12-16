@@ -4,9 +4,10 @@ import time
 from typing import Any, Callable, Dict, Optional
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from tailored_kit.audit.middleware import TraceAndFeatureMiddleware
+from tailored_kit.auth.jwks_client import JWKSClient
 from tailored_kit.config import ServiceSettings
 from tailored_kit.errors import register_error_handlers
 from tailored_kit.telemetry_otel.logging import configure_logging
@@ -64,6 +65,7 @@ def create_service_app(
     health_check_fn: Optional[Callable[[FastAPI], dict]] = None,
 ) -> FastAPI:
     """Factory creating a FastAPI microservice pre-wired with OTel, JSON logging, RFC 7807 errors, /metrics, and /health."""
+    settings.validate_production_settings()
     configure_logging(settings.service_name, settings.log_level)
 
     app = FastAPI(
@@ -72,13 +74,18 @@ def create_service_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.jwks_client = JWKSClient(
+        settings.jwks_url,
+        expected_issuer=settings.jwt_issuer,
+        expected_audience=settings.jwt_audience,
+    )
     metrics_reg = _PrometheusMetrics(settings.service_name)
     app.state.prometheus_metrics = metrics_reg
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_allow_origins,
-        allow_credentials=True,
+        allow_credentials=("*" not in settings.cors_allow_origins),
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -104,12 +111,16 @@ def create_service_app(
     @app.get("/health", tags=["health"])
     async def health():
         details = health_check_fn(app) if health_check_fn else {}
-        return {
-            "status": "ok",
+        is_unhealthy = details.get("healthy") is False or details.get("status") == "degraded"
+        body = {
+            "status": "degraded" if is_unhealthy else "ok",
             "service": settings.service_name,
             "version": settings.service_version,
             **details,
         }
+        if is_unhealthy:
+            return JSONResponse(content=body, status_code=503)
+        return body
 
     @app.get("/metrics", tags=["health"])
     async def metrics():

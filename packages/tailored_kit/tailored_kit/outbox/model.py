@@ -38,3 +38,19 @@ class ProcessedEvent(SQLModel, table=True):
     event_id: str = Field(primary_key=True, max_length=64)
     consumer_group: str = Field(max_length=128)
     processed_at: datetime = Field(default_factory=utc_now)
+
+
+def is_event_processed(session: Any, event_id: str, model_cls: type = ProcessedEvent) -> bool:
+    """Return True if event_id has already been recorded in processed_events."""
+    return session.get(model_cls, event_id) is not None
+
+
+def mark_event_processed(
+    session: Any,
+    event_id: str,
+    consumer_group: str,
+    model_cls: type = ProcessedEvent,
+) -> None:
+    """Record event_id as processed if not already present (caller commits)."""
+    if session.get(model_cls, event_id) is None:
+        session.add(model_cls(event_id=event_id, consumer_group=consumer_group))

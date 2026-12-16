@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import time
@@ -58,29 +59,72 @@ def verify_identity_headers(
 class JWKSClient:
     """Lightweight cached JWKS fetcher for verifying RS256 Bearer JWTs."""
 
-    def __init__(self, jwks_url: str, cache_ttl_seconds: int = 300) -> None:
+    def __init__(
+        self,
+        jwks_url: str,
+        cache_ttl_seconds: int = 300,
+        min_refresh_interval_seconds: int = 10,
+        expected_issuer: Optional[str] = None,
+        expected_audience: Optional[str] = None,
+    ) -> None:
         self.jwks_url = jwks_url
         self.cache_ttl_seconds = cache_ttl_seconds
+        self.min_refresh_interval_seconds = min_refresh_interval_seconds
+        self.expected_issuer = expected_issuer
+        self.expected_audience = expected_audience
         self._keys_by_kid: Dict[str, Any] = {}
+        self._public_keys_by_kid: Dict[str, Any] = {}
         self._fetched_at: float = 0.0
+        self._lock = asyncio.Lock()
 
     async def verify_token(self, token: str) -> Dict[str, Any]:
         header = jwt.get_unverified_header(token)
         kid = header.get("kid")
-        await self._ensure_keys(force=kid not in self._keys_by_kid)
-        jwk_data = self._keys_by_kid.get(kid)
-        if not jwk_data:
+        await self._ensure_keys(force=kid not in self._public_keys_by_kid)
+        public_key = self._public_keys_by_kid.get(kid)
+        if not public_key:
             raise jwt.InvalidTokenError("Unknown JWT key id")
-        public_key = jwt.algorithms.RSAAlgorithm.from_jwk(jwk_data)
-        return jwt.decode(token, public_key, algorithms=["RS256"])
+        decode_kwargs: Dict[str, Any] = {
+            "algorithms": ["RS256"],
+            "options": {
+                "verify_iss": bool(self.expected_issuer),
+                "verify_aud": bool(self.expected_audience),
+            },
+        }
+        if self.expected_issuer:
+            decode_kwargs["issuer"] = self.expected_issuer
+        if self.expected_audience:
+            decode_kwargs["audience"] = self.expected_audience
+        return jwt.decode(token, public_key, **decode_kwargs)
 
     async def _ensure_keys(self, force: bool = False) -> None:
         now = time.time()
-        if not force and self._keys_by_kid and (now - self._fetched_at) < self.cache_ttl_seconds:
+        if not force and self._public_keys_by_kid and (now - self._fetched_at) < self.cache_ttl_seconds:
             return
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.get(self.jwks_url)
-            resp.raise_for_status()
-            jwks = resp.json()
-        self._keys_by_kid = {k["kid"]: k for k in jwks.get("keys", []) if "kid" in k}
-        self._fetched_at = now
+        if force and self._fetched_at > 0 and (now - self._fetched_at) < self.min_refresh_interval_seconds:
+            return
+
+        async with self._lock:
+            now = time.time()
+            if not force and self._public_keys_by_kid and (now - self._fetched_at) < self.cache_ttl_seconds:
+                return
+            if force and self._fetched_at > 0 and (now - self._fetched_at) < self.min_refresh_interval_seconds:
+                return
+
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(self.jwks_url)
+                resp.raise_for_status()
+                jwks = resp.json()
+
+            keys_by_kid: Dict[str, Any] = {}
+            public_keys_by_kid: Dict[str, Any] = {}
+            for k in jwks.get("keys", []):
+                kid = k.get("kid")
+                if not kid:
+                    continue
+                keys_by_kid[kid] = k
+                public_keys_by_kid[kid] = jwt.algorithms.RSAAlgorithm.from_jwk(k)
+
+            self._keys_by_kid = keys_by_kid
+            self._public_keys_by_kid = public_keys_by_kid
+            self._fetched_at = time.time()
