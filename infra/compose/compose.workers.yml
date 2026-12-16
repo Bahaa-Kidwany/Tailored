@@ -18,7 +18,7 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
@@ -29,6 +29,12 @@ services:
     networks:
       - internal_mesh
       - data_net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f python || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   latex-worker:
     build:
@@ -65,3 +71,9 @@ services:
     networks:
       - sandbox_net
       - data_net
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f python || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

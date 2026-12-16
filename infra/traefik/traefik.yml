@@ -3,8 +3,8 @@ global:
   sendAnonymousUsage: false
 
 api:
-  dashboard: true
-  insecure: true
+  dashboard: false
+  insecure: false
 
 ping:
   entryPoint: traefik
@@ -12,8 +12,24 @@ ping:
 entryPoints:
   web:
     address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    address: ":443"
   traefik:
     address: ":8080"
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "admin@tailored.app"
+      storage: "/letsencrypt/acme.json"
+      httpChallenge:
+        entryPoint: web
 
 providers:
   file:

@@ -1,0 +1,109 @@
+from pathlib import Path
+import yaml
+
+from tailored_kit.config import ServiceSettings
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_yaml(rel_path: str) -> dict:
+    return yaml.safe_load((ROOT / rel_path).read_text(encoding="utf-8"))
+
+
+def test_compose_ports_bound_to_localhost_except_traefik():
+    compose_files = [
+        "infra/compose/compose.infra.yml",
+        "infra/compose/compose.core.yml",
+        "infra/compose/compose.ai.yml",
+        "infra/compose/compose.workers.yml",
+        "infra/compose/compose.observability.yml",
+    ]
+    for cf in compose_files:
+        data = _load_yaml(cf)
+        for svc_name, svc in data["services"].items():
+            # Every service must have mem_limit
+            assert "mem_limit" in svc, f"{cf}:{svc_name} missing mem_limit"
+            # No :latest image tags
+            img = svc.get("image", "")
+            assert not img.endswith(":latest"), f"{cf}:{svc_name} uses :latest tag ({img})"
+            # Healthcheck required on all long-running services
+            if svc.get("restart") != "no":
+                assert "healthcheck" in svc, f"{cf}:{svc_name} missing healthcheck"
+            for port_spec in svc.get("ports", []):
+                p = str(port_spec)
+                if svc_name == "traefik-gateway" and p in {"80:80", "443:443"}:
+                    continue
+                assert p.startswith("127.0.0.1:"), f"{cf}:{svc_name} exposes public port {p}"
+
+
+def test_redis_langfuse_and_redpanda_hardened():
+    infra = _load_yaml("infra/compose/compose.infra.yml")
+    redis = infra["services"]["redis"]
+    cmd_str = " ".join(redis["command"])
+    assert "--requirepass" in cmd_str
+
+    redpanda = infra["services"]["redpanda"]
+    rp_cmd = " ".join(redpanda["command"])
+    assert "--mode dev-container" not in rp_cmd
+
+    assert "db-migrate" in infra["services"]
+    assert infra["services"]["db-migrate"]["restart"] == "no"
+
+    obs = _load_yaml("infra/compose/compose.observability.yml")
+    assert obs["services"]["langfuse"]["environment"]["AUTH_DISABLE_SIGNUP"] == "true"
+
+
+def test_traefik_tls_cors_and_router_hardening():
+    traefik = _load_yaml("infra/traefik/traefik.yml")
+    assert traefik["api"]["insecure"] is False
+    assert traefik["api"]["dashboard"] is False
+    assert "websecure" in traefik["entryPoints"]
+    assert traefik["entryPoints"]["web"]["http"]["redirections"]["entryPoint"]["to"] == "websecure"
+    assert "letsencrypt" in traefik["certificatesResolvers"]
+
+    routes = _load_yaml("infra/traefik/dynamic/routes.yml")
+    middlewares = routes["http"]["middlewares"]
+    assert "cors-frontend" in middlewares
+    assert "rate-limit-default" in middlewares
+
+    routers = routes["http"]["routers"]
+    assert "phase0-probe" not in routers
+    assert "auth-forward" in routers["profile-public-parse"]["middlewares"]
+    for r_name, r_cfg in routers.items():
+        assert r_cfg["entryPoints"] == ["websecure"], f"Router {r_name} not on websecure"
+        assert r_cfg.get("tls", {}).get("certResolver") == "letsencrypt", f"Router {r_name} missing TLS"
+
+
+def test_env_example_covers_production_settings_and_no_alembic_dev_pass():
+    env_text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    env_keys = {
+        line.split("=", 1)[0].strip()
+        for line in env_text.splitlines()
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    required_keys = {
+        "ENVIRONMENT",
+        "CORS_ALLOW_ORIGINS",
+        "REDIS_PASSWORD",
+        "INTERNAL_HMAC_SECRET",
+        "AUDIT_ACTOR_SALT",
+        "ACME_EMAIL",
+        "GEMINI_API_KEY",
+        "STRIPE_WEBHOOK_SECRET",
+        "PAYMOB_HMAC_SECRET",
+        "EMAIL_ENCRYPTION_KEY",
+    }
+    assert required_keys.issubset(env_keys)
+    assert "TAILORED_DATA_DIR" not in env_keys
+
+    # Interconnected check with Step 1 ServiceSettings
+    s = ServiceSettings(
+        environment="production",
+        internal_hmac_secret="prod_hmac_secret_123456",
+        audit_actor_salt="prod_salt_value_123456",
+        cors_allow_origins="https://tailored.app",
+    )
+    s.validate_production_settings()
+
+    alembic_text = (ROOT / "infra/migrations/alembic.ini").read_text(encoding="utf-8")
+    assert "tailored_dev_superpass" not in alembic_text

@@ -22,7 +22,8 @@ services:
       DATABASE_URL: postgresql+psycopg://auth_svc:${AUTH_DB_PASSWORD:-tailored_auth_pass}@postgres:5432/auth_db
       PRIVACY_VAULT_DATABASE_URL: postgresql+psycopg://privacy_vault_svc:${PRIVACY_VAULT_DB_PASSWORD:-tailored_vault_pass}@postgres:5432/privacy_vault_db
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
@@ -41,7 +42,8 @@ services:
     volumes:
       - auth_keys_data:/data/auth_keys
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net
@@ -71,13 +73,15 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://profile_svc:${PROFILE_DB_PASSWORD:-tailored_profile_pass}@postgres:5432/profile_db
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net
@@ -109,7 +113,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://jobs_svc:${JOBS_DB_PASSWORD:-tailored_jobs_pass}@postgres:5432/jobs_db
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tailored_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tailored_minio_dev_pass}
@@ -118,7 +123,8 @@ services:
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net
@@ -155,7 +161,8 @@ services:
       PROFILE_SERVICE_URL: http://profile-service:8002
       JOBS_SERVICE_URL: http://jobs-service:8003
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tailored_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tailored_minio_dev_pass}
@@ -167,8 +174,12 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-}
     ports:
-      - "8004:8004"
+      - "127.0.0.1:8004:8004"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net
@@ -202,7 +213,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       DATABASE_URL: postgresql+psycopg://billing_svc:${BILLING_DB_PASSWORD:-tailored_billing_pass}@postgres:5432/billing_db
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://minio:9000}
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tailored_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tailored_minio_dev_pass}
@@ -216,7 +228,8 @@ services:
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net
@@ -251,13 +264,15 @@ services:
       PROFILE_SERVICE_URL: http://profile-service:8002
       DOCUMENTS_SERVICE_URL: http://documents-service:8004
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8005:8005"
+      - "127.0.0.1:8005:8005"
+    mem_limit: 384m
     networks:
       - internal_mesh
       - data_net
@@ -295,13 +310,15 @@ services:
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-alerts@tailored.app}
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8008:8008"
+      - "127.0.0.1:8008:8008"
+    mem_limit: 384m
     networks:
       - internal_mesh
       - data_net
@@ -333,7 +350,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       AUTH_SERVICE_URL: http://auth-service:8001
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       CLICKHOUSE_HOST: ${CLICKHOUSE_HOST:-clickhouse}
       CLICKHOUSE_PORT: ${CLICKHOUSE_PORT:-8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-tailored_ch}
@@ -343,7 +361,8 @@ services:
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
       AUDIT_ACTOR_SALT: ${AUDIT_ACTOR_SALT:-dev_audit_actor_salt_change_in_prod}
     ports:
-      - "8009:8009"
+      - "127.0.0.1:8009:8009"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net

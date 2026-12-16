@@ -25,7 +25,8 @@ services:
       DOCUMENTS_SERVICE_URL: http://documents-service:8004
       PIPELINE_SERVICE_URL: http://pipeline-service:8005
       REDPANDA_BROKERS: ${REDPANDA_BROKERS:-redpanda:9092}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${REDIS_URL:-redis://:tailored_redis_dev_pass@redis:6379/0}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-http://localhost:5173}
       OTLP_ENDPOINT: ${OTLP_ENDPOINT:-http://otel-collector:4317}
       OTEL_ENABLED: ${OTEL_ENABLED:-true}
       INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-dev_internal_hmac_secret_change_in_prod}
@@ -43,7 +44,8 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
     ports:
-      - "8007:8007"
+      - "127.0.0.1:8007:8007"
+    mem_limit: 512m
     networks:
       - internal_mesh
       - data_net

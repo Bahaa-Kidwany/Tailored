@@ -8,11 +8,17 @@ services:
     volumes:
       - ../../infra/observability/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports:
-      - "4317:4317"
-      - "4318:4318"
-      - "8889:8889"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8889:8889"
     networks:
       - internal_mesh
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:13133/ || exit 0"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   tempo:
     image: grafana/tempo:2.6.1
@@ -24,9 +30,15 @@ services:
       - ../../infra/observability/tempo.yaml:/etc/tempo.yaml:ro
       - tempo_data:/var/tempo
     ports:
-      - "3200:3200"
+      - "127.0.0.1:3200:3200"
     networks:
       - internal_mesh
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3200/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   loki:
     image: grafana/loki:3.2.1
@@ -38,9 +50,15 @@ services:
       - ../../infra/observability/loki.yaml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     networks:
       - internal_mesh
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -55,9 +73,15 @@ services:
       - ../../infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     networks:
       - internal_mesh
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   grafana:
     image: grafana/grafana:11.3.0
@@ -76,9 +100,10 @@ services:
       - ../../infra/observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - grafana_data:/var/lib/grafana
     ports:
-      - "${GRAFANA_HOST_PORT:-3002}:3000"
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3002}:3000"
     networks:
       - internal_mesh
+    mem_limit: 512m
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
       interval: 10s
@@ -86,7 +111,7 @@ services:
       retries: 10
 
   langfuse:
-    image: langfuse/langfuse:2
+    image: langfuse/langfuse:2.95.11
     container_name: tailored-langfuse
     restart: unless-stopped
     profiles: ["observability"]
@@ -101,12 +126,13 @@ services:
       ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
       NEXTAUTH_URL: ${LANGFUSE_HOST:-http://localhost:3001}
       TELEMETRY_ENABLED: "false"
-      AUTH_DISABLE_SIGNUP: "false"
+      AUTH_DISABLE_SIGNUP: "true"
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     networks:
       - internal_mesh
       - data_net
+    mem_limit: 768m
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/public/health || exit 1"]
       interval: 10s

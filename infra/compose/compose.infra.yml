@@ -6,7 +6,11 @@ services:
     profiles: ["infra"]
     ports:
       - "80:80"
-      - "8080:8080"
+      - "443:443"
+      - "127.0.0.1:8080:8080"
+    environment:
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ACME_EMAIL:-admin@tailored.app}
+    mem_limit: 256m
     volumes:
       - ../../infra/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ../../infra/traefik/dynamic:/etc/traefik/dynamic:ro
@@ -40,7 +44,8 @@ services:
       NOTIFICATIONS_DB_PASSWORD: ${NOTIFICATIONS_DB_PASSWORD:-tailored_notif_pass}
       LANGFUSE_DB_PASSWORD: ${LANGFUSE_DB_PASSWORD:-tailored_langfuse_pass}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
+    mem_limit: 1g
     volumes:
       - ../../infra/postgres/init:/docker-entrypoint-initdb.d:ro
       - tailored_pgdata:/var/lib/postgresql/data
@@ -67,12 +72,14 @@ services:
       - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
       - --rpc-addr redpanda:33145
       - --advertise-rpc-addr redpanda:33145
-      - --mode dev-container
+      - --memory 512M
+      - --overprovisioned
       - --smp 1
       - --default-log-level=warn
     ports:
-      - "19092:19092"
-      - "9644:9644"
+      - "127.0.0.1:19092:19092"
+      - "127.0.0.1:9644:9644"
+    mem_limit: 1g
     volumes:
       - redpanda_data:/var/lib/redpanda/data
     networks:
@@ -98,10 +105,32 @@ services:
     entrypoint: ["/bin/bash", "/init/init_topics.sh"]
     networks:
       - data_net
+    mem_limit: 256m
+    restart: "no"
+
+  db-migrate:
+    image: python:3.12-slim
+    container_name: tailored-db-migrate
+    profiles: ["infra"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-tailored_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERPASS:-tailored_dev_superpass}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    volumes:
+      - ../../infra/migrations:/app:ro
+    working_dir: /app
+    command: ["sh", "-c", "pip install --no-cache-dir alembic psycopg[binary] sqlalchemy && python run_migrations.py"]
+    networks:
+      - data_net
+    mem_limit: 256m
     restart: "no"
 
   clickhouse:
-    image: clickhouse/clickhouse-server:latest
+    image: clickhouse/clickhouse-server:24.8-alpine
     container_name: tailored-clickhouse
     restart: unless-stopped
     profiles: ["infra"]
@@ -110,8 +139,9 @@ services:
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-tailored_ch_dev_pass}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ports:
-      - "8123:8123"
-      - "9008:9000"
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9008:9000"
+    mem_limit: 1536m
     volumes:
       - ../../infra/clickhouse/init/01_init_schemas.sql:/docker-entrypoint-initdb.d/01_init_schemas.sql:ro
       - clickhouse_data:/var/lib/clickhouse
@@ -128,21 +158,24 @@ services:
     container_name: tailored-redis
     restart: unless-stopped
     profiles: ["infra"]
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-tailored_redis_dev_pass}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$${REDIS_PASSWORD}\""]
     ports:
-      - "${REDIS_HOST_PORT:-6380}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
     networks:
       - data_net
+    mem_limit: 512m
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
     container_name: tailored-minio
     restart: unless-stopped
     profiles: ["infra"]
@@ -151,12 +184,13 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-tailored_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-tailored_minio_dev_pass}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio_data:/data
     networks:
       - data_net
+    mem_limit: 512m
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 10s
@@ -164,7 +198,7 @@ services:
       retries: 10
 
   minio-init:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
     container_name: tailored-minio-init
     profiles: ["infra"]
     depends_on:
@@ -179,4 +213,5 @@ services:
     entrypoint: ["/bin/sh", "/init/init_buckets.sh"]
     networks:
       - data_net
+    mem_limit: 128m
     restart: "no"
