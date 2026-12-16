@@ -1,4 +1,9 @@
-export const API_BASE = '/api/v1';
+const rawViteApiBase =
+  typeof import.meta !== 'undefined' && (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ? (import.meta as unknown as { env: Record<string, string | undefined> }).env.VITE_API_BASE_URL
+    : undefined;
+
+export const API_BASE = (rawViteApiBase || '/api/v1').replace(/\/+$/, '');
 
 const ACCESS_TOKEN_KEY = 'tailored_access_token_v1';
 const REFRESH_TOKEN_KEY = 'tailored_refresh_token_v1';
@@ -170,4 +175,11 @@ export async function apiFetch<T = unknown>(path: string, opts: ApiFetchOptions 
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
+}
+
+export async function requestStreamTicket(): Promise<string> {
+  const res = await apiFetch<{ ticket: string; expires_in: number }>('/auth/stream-ticket', {
+    method: 'POST',
+  });
+  return res.ticket;
 }

@@ -76,6 +76,11 @@ export const AuthAPI = {
     return res;
   },
 
+  async oauthStart(provider: 'google' | 'linkedin', pendingIntent?: string): Promise<{ authorization_url: string; state: string }> {
+    const qs = pendingIntent ? `?pending_intent=${encodeURIComponent(pendingIntent)}` : '';
+    return apiFetch(`/auth/oauth/${provider}/start${qs}`, { skipAuth: true });
+  },
+
   async logout(): Promise<void> {
     try {
       await apiFetch('/auth/logout', { method: 'POST', featureKey: 'auth.session.revoke', skipAuthRefresh: true });

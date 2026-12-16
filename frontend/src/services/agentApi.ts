@@ -1,4 +1,4 @@
-import { API_BASE, apiFetch, generateTraceparent, getAccessToken } from './apiClient';
+import { apiFetch, apiFetchRaw } from './apiClient';
 import type {
   AiActionCard,
   AiAuditItem,
@@ -136,16 +136,11 @@ export const AgentAPI = {
     },
     handlers: StreamTurnHandlers
   ): Promise<void> {
-    const token = getAccessToken();
-    const res = await fetch(`${API_BASE}/agent/threads/${threadId}/messages:stream`, {
+    const res = await apiFetchRaw(`/agent/threads/${threadId}/messages:stream`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        traceparent: generateTraceparent(),
-        'X-Feature-Key': 'ai.coach.chat_turn',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(payload),
+      featureKey: 'ai.coach.chat_turn',
+      body: payload,
+      timeoutMs: 60000,
     });
     if (!res.ok || !res.body) {
       throw new Error(`Coach stream failed (${res.status})`);
@@ -217,11 +212,20 @@ export const AgentAPI = {
   },
 
   async getMemory(): Promise<{
+    memories_always_enabled?: boolean;
     behavior_profile: Record<string, unknown> | null;
     memory_facts: BehavioralMemoryFact[];
     proactive_suggestions: ProactiveSuggestion[];
   }> {
     return apiFetch('/agent/memory');
+  },
+
+  async createMemoryFact(payload: { fact_text: string; category?: string }): Promise<BehavioralMemoryFact> {
+    return apiFetch('/agent/memory', { method: 'POST', body: payload });
+  },
+
+  async updateMemoryFact(factId: string, payload: { fact_text: string; category?: string }): Promise<BehavioralMemoryFact> {
+    return apiFetch(`/agent/memory/${factId}`, { method: 'PATCH', body: payload });
   },
 
   async getProactiveSuggestions(): Promise<ProactiveSuggestion[]> {

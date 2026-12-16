@@ -1,4 +1,4 @@
-import { API_BASE, apiFetch, getAccessToken } from './apiClient';
+import { API_BASE, apiFetch, getAccessToken, requestStreamTicket } from './apiClient';
 import type { NotificationItem } from '../context/WorkspaceContext';
 
 export const NotificationsAPI = {
@@ -34,18 +34,30 @@ export const NotificationsAPI = {
     if (!token || typeof EventSource === 'undefined') {
       return () => {};
     }
-    const source = new EventSource(`${API_BASE}/notifications/stream?token=${encodeURIComponent(token)}`);
-    source.addEventListener('notification', (ev) => {
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data);
-        const item = parsed.data || parsed;
-        if (item?.id) onNotification(item as NotificationItem);
-      } catch {
-        // ignore parse errors
-      }
-    });
+    let closed = false;
+    let source: EventSource | null = null;
+
+    void requestStreamTicket()
+      .then((ticket) => {
+        if (closed || !ticket) return;
+        source = new EventSource(`${API_BASE}/notifications/stream?ticket=${encodeURIComponent(ticket)}`);
+        source.addEventListener('notification', (ev) => {
+          try {
+            const parsed = JSON.parse((ev as MessageEvent).data);
+            const item = parsed.data || parsed;
+            if (item?.id) onNotification(item as NotificationItem);
+          } catch {
+            // ignore parse errors
+          }
+        });
+      })
+      .catch(() => {
+        // stream ticket unavailable
+      });
+
     return () => {
-      source.close();
+      closed = true;
+      source?.close();
     };
   },
 };

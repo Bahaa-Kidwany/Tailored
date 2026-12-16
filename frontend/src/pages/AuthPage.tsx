@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop, BrandLockup } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
+import { AuthAPI } from '../services/authApi';
 
 /**
  * 03 — Auth: Login & Register (/login, /register) — Atelier V2
@@ -47,15 +48,15 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!email.trim() || !email.includes('@')) {
-      setErrorMsg('Please enter a valid email address.');
-      return;
-    }
-    if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
-      return;
-    }
     if (mode === 'signin') {
+      if (!email.trim()) {
+        setErrorMsg('Please enter your email or username.');
+        return;
+      }
+      if (!password) {
+        setErrorMsg('Please enter your password.');
+        return;
+      }
       if (requires2fa && !totpCode.trim()) {
         setErrorMsg('Please enter your 6-digit authenticator code or recovery code.');
         return;
@@ -70,6 +71,14 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
         }
       }
     } else {
+      if (!email.trim() || !email.includes('@')) {
+        setErrorMsg('Please enter a valid email address.');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg('Password must be at least 6 characters.');
+        return;
+      }
       void registerAccount(fullName.trim() || 'Mostafa Ibrahim', email.trim(), password);
     }
   };
@@ -133,7 +142,7 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="t-signal-up" aria-hidden="true" />
-                  <span>Claim 2 free non-expiring credits</span>
+                  <span>Claim 2 free non-expiring threads</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="t-signal-up" aria-hidden="true" />
@@ -179,24 +188,32 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                 </>
               ) : (
                 <>
-                  Start with <em>2 free credits.</em>
+                  Start with <em>2 free threads.</em>
                 </>
               )}
             </h1>
             <p style={{ fontSize: 13.5, color: 'var(--n500)', marginTop: 6, marginBottom: 18, lineHeight: 1.45 }}>
               {mode === 'signin'
                 ? 'Continue to your dashboard, CV studio, and application pipeline.'
-                : 'Zero card required. Credits never expire.'}
+                : 'Zero card required. Threads never expire.'}
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
               <button
                 type="button"
-                onClick={() =>
-                  mode === 'signin'
-                    ? signIn('mostafa.eng@tailored.atelier')
-                    : registerAccount('Mostafa Ibrahim', 'mostafa.eng@tailored.atelier')
-                }
+                onClick={async () => {
+                  setErrorMsg(null);
+                  try {
+                    const res = await AuthAPI.oauthStart('google');
+                    if (res.authorization_url && /^https?:\/\//i.test(res.authorization_url)) {
+                      window.location.href = res.authorization_url;
+                    } else {
+                      setErrorMsg('Google sign-in is not configured yet. Please use email and password.');
+                    }
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Google sign-in is unavailable.');
+                  }
+                }}
                 className="t-auth-sso-btn"
               >
                 <TailoredIcon name="globe" size={14} color="var(--ink)" />
@@ -204,11 +221,19 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  mode === 'signin'
-                    ? signIn('mostafa.eng@tailored.atelier')
-                    : registerAccount('Mostafa Ibrahim', 'mostafa.eng@tailored.atelier')
-                }
+                onClick={async () => {
+                  setErrorMsg(null);
+                  try {
+                    const res = await AuthAPI.oauthStart('linkedin');
+                    if (res.authorization_url && /^https?:\/\//i.test(res.authorization_url)) {
+                      window.location.href = res.authorization_url;
+                    } else {
+                      setErrorMsg('LinkedIn sign-in is not configured yet. Please use email and password.');
+                    }
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'LinkedIn sign-in is unavailable.');
+                  }
+                }}
                 className="t-auth-sso-btn"
               >
                 <TailoredIcon name="user" size={14} color="var(--ink)" />
@@ -243,15 +268,16 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
 
               <div>
                 <label htmlFor="auth-email" className="t-auth-field-label">
-                  Email address
+                  {mode === 'signin' ? 'Email or username' : 'Email address'}
                 </label>
                 <input
                   id="auth-email"
-                  type="email"
+                  type={mode === 'signin' ? 'text' : 'email'}
                   className="t-auth-input"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="mostafa@example.com"
+                  placeholder={mode === 'signin' ? 'admin or mostafa@example.com' : 'mostafa@example.com'}
+                  autoComplete="username"
                   autoFocus={mode === 'signin'}
                 />
               </div>

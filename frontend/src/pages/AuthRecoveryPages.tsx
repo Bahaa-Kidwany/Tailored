@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { BrandLockup } from '../brand/BrandElements';
+import { AtelierFrenchCurveBackdrop, BrandLockup } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { AuthAPI } from '../services/authApi';
 
@@ -30,17 +30,25 @@ export const ForgotPasswordPage: React.FC = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--chalk)', display: 'flex', flexDirection: 'column' }}>
-      <header className="t-topnav">
-        <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
-        <button type="button" onClick={() => navigateTo('/login')} className="t-nav-link">
-          <TailoredIcon name="back" size={14} color="var(--chalk)" />
+    <div className="t-auth-shell t-cv-studio-v2">
+      <header className="t-studio-bar">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
+          aria-label="Tailored Landing Page"
+        >
+          <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
+        </button>
+        <button type="button" onClick={() => navigateTo('/login')} className="t-atelier-topbar-ghost">
+          <TailoredIcon name="back" size={14} color="currentColor" />
           <span>Back to Sign In</span>
         </button>
       </header>
 
-      <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <div className="t-card" style={{ width: '100%', maxWidth: 440, padding: 34, border: '1.5px solid var(--ink)' }}>
+      <main className="t-atelier-stage" style={{ justifyContent: 'center', padding: '24px' }}>
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-card" style={{ position: 'relative', zIndex: 1, width: '100%', maxWidth: 440, padding: 34 }}>
           {!sent ? (
             <form onSubmit={handleSend} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <span className="t-eyebrow">Account Recovery</span>
@@ -62,7 +70,7 @@ export const ForgotPasswordPage: React.FC = () => {
                   required
                 />
               </div>
-              <button type="submit" className="t-btn t-btn--primary">
+              <button type="submit" className="t-atelier-btn-primary">
                 Send Reset Link
               </button>
             </form>
@@ -81,10 +89,10 @@ export const ForgotPasswordPage: React.FC = () => {
                 </button>
               </p>
               <div style={{ display: 'flex', gap: 10 }}>
-                <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="t-btn t-btn--outline t-btn--sm" style={{ flex: 1 }}>
+                <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="t-atelier-btn-tonal" style={{ flex: 1 }}>
                   Open Gmail
                 </a>
-                <a href="https://outlook.live.com" target="_blank" rel="noreferrer" className="t-btn t-btn--outline t-btn--sm" style={{ flex: 1 }}>
+                <a href="https://outlook.live.com" target="_blank" rel="noreferrer" className="t-atelier-btn-tonal" style={{ flex: 1 }}>
                   Open Outlook
                 </a>
               </div>
@@ -93,17 +101,19 @@ export const ForgotPasswordPage: React.FC = () => {
                   type="button"
                   disabled={cooldown > 0}
                   onClick={() => setCooldown(60)}
-                  className="t-btn t-btn--subtle t-btn--sm"
+                  className="t-atelier-btn-tonal"
                 >
                   {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend Link'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('/reset-password?token=demo_valid')}
-                  className="t-btn t-btn--ghost t-btn--sm"
-                >
-                  Preview Reset Form
-                </button>
+                {import.meta.env.DEV && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/reset-password?token=demo_valid')}
+                    className="t-atelier-btn-ghost"
+                  >
+                    Preview Reset Form
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -123,15 +133,23 @@ export const ResetPasswordPage: React.FC = () => {
   const isExpired = token === 'expired';
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--chalk)', display: 'flex', flexDirection: 'column' }}>
-      <header className="t-topnav">
-        <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
-        <button type="button" onClick={() => navigateTo('/login')} className="t-nav-link">
+    <div className="t-auth-shell t-cv-studio-v2">
+      <header className="t-studio-bar">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
+          aria-label="Tailored Landing Page"
+        >
+          <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
+        </button>
+        <button type="button" onClick={() => navigateTo('/login')} className="t-atelier-topbar-ghost">
           Sign In
         </button>
       </header>
-      <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <div className="t-card" style={{ width: '100%', maxWidth: 440, padding: 34, border: '1.5px solid var(--ink)' }}>
+      <main className="t-atelier-stage" style={{ justifyContent: 'center', padding: '24px' }}>
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-card" style={{ position: 'relative', zIndex: 1, width: '100%', maxWidth: 440, padding: 34 }}>
           {isExpired ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <span className="t-eyebrow">Link Expired</span>
@@ -139,7 +157,7 @@ export const ResetPasswordPage: React.FC = () => {
               <p style={{ fontSize: 14, color: 'var(--n700)' }}>
                 Reset links remain valid for 15 minutes for security.
               </p>
-              <button type="button" onClick={() => navigateTo('/forgot-password')} className="t-btn t-btn--primary">
+              <button type="button" onClick={() => navigateTo('/forgot-password')} className="t-atelier-btn-primary">
                 Send a Fresh Reset Link
               </button>
             </div>
@@ -155,15 +173,17 @@ export const ResetPasswordPage: React.FC = () => {
                   setError('Passwords do not match.');
                   return;
                 }
-                if (token && token !== 'demo_valid' && userEmail) {
-                  try {
-                    await AuthAPI.resetPassword(userEmail, token, pass);
-                  } catch {
-                    // keep flow resilient
-                  }
+                if (!token || !userEmail) {
+                  setError('Reset token or email is missing. Request a fresh reset link.');
+                  return;
                 }
-                pushToast('Password updated. Signed you in.', { variant: 'success' });
-                void signIn(userEmail, pass);
+                try {
+                  await AuthAPI.resetPassword(userEmail, token, pass);
+                  pushToast('Password updated. Signed you in.', { variant: 'success' });
+                  void signIn(userEmail, pass);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Unable to reset password. Request a new code.');
+                }
               }}
               style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
             >
@@ -181,7 +201,7 @@ export const ResetPasswordPage: React.FC = () => {
                 <input type="password" className="t-input" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
               </div>
               {error && <div className="t-alert t-alert--error">{error}</div>}
-              <button type="submit" className="t-btn t-btn--primary">
+              <button type="submit" className="t-atelier-btn-primary">
                 Save Password &amp; Sign In
               </button>
             </form>
@@ -193,7 +213,7 @@ export const ResetPasswordPage: React.FC = () => {
 };
 
 export const VerifyEmailPage: React.FC = () => {
-  const { userEmail, updateAccountEmail, verifyOtpCode, pushToast, dir } = useWorkspace();
+  const { userEmail, updateAccountEmail, verifyOtpCode, pushToast, navigateTo, dir } = useWorkspace();
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [editingEmail, setEditingEmail] = useState(false);
   const [emailDraft, setEmailDraft] = useState(userEmail);
@@ -227,15 +247,23 @@ export const VerifyEmailPage: React.FC = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--chalk)', display: 'flex', flexDirection: 'column' }}>
-      <header className="t-topnav">
-        <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
-        <span className="t-mono" style={{ fontSize: 11.5, opacity: 0.75 }}>
+    <div className="t-auth-shell t-cv-studio-v2">
+      <header className="t-studio-bar">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
+          aria-label="Tailored Landing Page"
+        >
+          <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
+        </button>
+        <span className="t-mono" style={{ fontSize: 11.5, color: 'var(--kraft)' }}>
           Step: Verify Email
         </span>
       </header>
-      <main style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
-        <div className="t-card" style={{ width: '100%', maxWidth: 460, padding: 34, border: '1.5px solid var(--ink)' }}>
+      <main className="t-atelier-stage" style={{ justifyContent: 'center', padding: '24px' }}>
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-card" style={{ position: 'relative', zIndex: 1, width: '100%', maxWidth: 460, padding: 34 }}>
           <span className="t-eyebrow">Verification</span>
           <h1 style={{ fontSize: 30, marginTop: 6 }}>Verify your email.</h1>
           <p style={{ fontSize: 14, color: 'var(--n700)', marginTop: 6 }}>
@@ -260,7 +288,7 @@ export const VerifyEmailPage: React.FC = () => {
               style={{ display: 'flex', gap: 8, marginTop: 10 }}
             >
               <input className="t-input" value={emailDraft} onChange={(e) => setEmailDraft(e.target.value)} />
-              <button type="submit" className="t-btn t-btn--ink t-btn--sm">
+              <button type="submit" className="t-atelier-btn-primary">
                 Update
               </button>
             </form>
@@ -290,7 +318,7 @@ export const VerifyEmailPage: React.FC = () => {
 
           <button
             type="button"
-            className="t-btn t-btn--primary"
+            className="t-atelier-btn-primary"
             style={{ width: '100%' }}
             onClick={() => {
               const code = digits.join('');
@@ -303,7 +331,7 @@ export const VerifyEmailPage: React.FC = () => {
           </button>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
-            <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="t-btn t-btn--ghost t-btn--sm">
+            <a href="https://mail.google.com" target="_blank" rel="noreferrer" className="t-atelier-btn-ghost">
               Open Gmail
             </a>
             <button
@@ -313,7 +341,7 @@ export const VerifyEmailPage: React.FC = () => {
                 setCooldown(60);
                 pushToast('New 6-digit code sent.');
               }}
-              className="t-btn t-btn--subtle t-btn--sm"
+              className="t-atelier-btn-tonal"
             >
               {cooldown > 0 ? `Resend (${cooldown}s)` : 'Resend Code'}
             </button>

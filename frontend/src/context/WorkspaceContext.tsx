@@ -77,10 +77,10 @@ export const CREDIT_PACKS: CreditPackOption[] = [
     credits: 5,
     appsEquiv: '2–3 applications',
     prices: {
-      EGP: { amount: 49, label: '49 EGP', perCredit: '9.8 EGP/cr' },
-      SAR: { amount: 12, label: '12 SAR', perCredit: '2.4 SAR/cr' },
-      AED: { amount: 12, label: '12 AED', perCredit: '2.4 AED/cr' },
-      USD: { amount: 2.99, label: '$2.99', perCredit: '$0.60/cr' },
+      EGP: { amount: 49, label: '49 EGP', perCredit: '9.8 EGP/thread' },
+      SAR: { amount: 12, label: '12 SAR', perCredit: '2.4 SAR/thread' },
+      AED: { amount: 12, label: '12 AED', perCredit: '2.4 AED/thread' },
+      USD: { amount: 2.99, label: '$2.99', perCredit: '$0.60/thread' },
     },
   },
   {
@@ -91,10 +91,10 @@ export const CREDIT_PACKS: CreditPackOption[] = [
     appsEquiv: '12–15 applications',
     popular: true,
     prices: {
-      EGP: { amount: 179, label: '179 EGP', perCredit: '7.1 EGP/cr' },
-      SAR: { amount: 35, label: '35 SAR', perCredit: '1.4 SAR/cr' },
-      AED: { amount: 34, label: '34 AED', perCredit: '1.36 AED/cr' },
-      USD: { amount: 8.99, label: '$8.99', perCredit: '$0.36/cr' },
+      EGP: { amount: 179, label: '179 EGP', perCredit: '7.1 EGP/thread' },
+      SAR: { amount: 35, label: '35 SAR', perCredit: '1.4 SAR/thread' },
+      AED: { amount: 34, label: '34 AED', perCredit: '1.36 AED/thread' },
+      USD: { amount: 8.99, label: '$8.99', perCredit: '$0.36/thread' },
     },
   },
   {
@@ -104,10 +104,10 @@ export const CREDIT_PACKS: CreditPackOption[] = [
     credits: 70,
     appsEquiv: '35–40 applications',
     prices: {
-      EGP: { amount: 399, label: '399 EGP', perCredit: '5.7 EGP/cr' },
-      SAR: { amount: 75, label: '75 SAR', perCredit: '1.07 SAR/cr' },
-      AED: { amount: 72, label: '72 AED', perCredit: '1.03 AED/cr' },
-      USD: { amount: 18.99, label: '$18.99', perCredit: '$0.27/cr' },
+      EGP: { amount: 399, label: '399 EGP', perCredit: '5.7 EGP/thread' },
+      SAR: { amount: 75, label: '75 SAR', perCredit: '1.07 SAR/thread' },
+      AED: { amount: 72, label: '72 AED', perCredit: '1.03 AED/thread' },
+      USD: { amount: 18.99, label: '$18.99', perCredit: '$0.27/thread' },
     },
   },
 ];
@@ -138,10 +138,21 @@ export interface NotificationItem {
 }
 
 export interface PendingIntent {
-  type: 'tailor_job' | 'ingest_url' | 'ingest_jd' | 'search' | 'cv_upload' | 'save_interest' | 'inspect_fit';
+  type:
+    | 'tailor_job'
+    | 'ingest_url'
+    | 'ingest_jd'
+    | 'search'
+    | 'cv_upload'
+    | 'save_interest'
+    | 'inspect_fit'
+    | 'open_feature';
   jobId?: number;
   query?: string;
   url?: string;
+  jdText?: string;
+  parsedProfile?: Partial<UserProfilePayload>;
+  route?: string;
   label?: string;
 }
 
@@ -544,7 +555,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return Boolean(getAccessToken());
     }
   });
-  const [userEmail, setUserEmail] = useState<string>('mostafa.eng@tailored.atelier');
+  const [userEmail, setUserEmail] = useState<string>('');
   const [emailVerified, setEmailVerified] = useState<boolean>(true);
   const [hasPassword, setHasPassword] = useState<boolean>(true);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(false);
@@ -554,7 +565,26 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     { id: 'sess_2', device: 'MacBook Pro · Safari', location: 'Riyadh, KSA', lastActive: '3 days ago', current: false },
   ]);
 
-  const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(null);
+  const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('tailored_pending_intent_v1');
+      return raw ? (JSON.parse(raw) as PendingIntent) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (pendingIntent) {
+        sessionStorage.setItem('tailored_pending_intent_v1', JSON.stringify(pendingIntent));
+      } else {
+        sessionStorage.removeItem('tailored_pending_intent_v1');
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [pendingIntent]);
 
   // Profile
   const [currentProfile, setCurrentProfile] = useState<FullProfileResponse | null>({
@@ -956,7 +986,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   // Auth helpers
   const signIn = async (email: string, password?: string, totpCode?: string): Promise<SignInResult> => {
-    const cleanEmail = email.trim() || 'mostafa.eng@tailored.atelier';
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      return { ok: false, error: 'Please enter a valid email address.' };
+    }
     try {
       if (password) {
         const res = await AuthAPI.login(cleanEmail, password, totpCode?.trim() || undefined);
@@ -977,39 +1010,32 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return { ok: true };
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 422)) {
-        const needs2fa =
-          err.metadata?.requires_2fa === true ||
-          /two-factor/i.test(err.message || '');
-        pushToast(err.message || 'Invalid credentials.', { variant: needs2fa ? 'info' : 'error' });
-        return {
-          ok: false,
-          requires2fa: needs2fa,
-          error: err.message || 'Invalid credentials.',
-        };
-      }
-      setUserEmail(cleanEmail);
-      setIsAuthenticated(true);
-      setEmailVerified(true);
-      localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: true }));
-      if (pendingIntent) {
-        fulfillPendingIntent();
-      } else {
-        navigateTo(defaultHomeRoute);
-      }
-      return { ok: true };
+      const msg = err instanceof Error ? err.message : 'Unable to sign in. Please check your connection and try again.';
+      const needs2fa =
+        err instanceof ApiError &&
+        (err.metadata?.requires_2fa === true || /two-factor/i.test(err.message || ''));
+      pushToast(msg, { variant: needs2fa ? 'info' : 'error' });
+      return {
+        ok: false,
+        requires2fa: needs2fa,
+        error: msg,
+      };
     }
   };
 
   const registerAccount = async (fullName: string, email: string, password?: string) => {
-    const cleanEmail = email.trim() || 'mostafa.eng@tailored.atelier';
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      pushToast('Please enter a valid email address.', { variant: 'error' });
+      return;
+    }
     try {
-      const res = await AuthAPI.register(cleanEmail, password || 'TailoredUser123!', fullName || 'Mostafa Ibrahim');
+      const res = await AuthAPI.register(cleanEmail, password || 'TailoredUser123!', fullName || cleanEmail.split('@')[0]);
       setUserEmail(res.user.email);
       setIsAuthenticated(true);
       setEmailVerified(res.user.email_verified);
       localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: true }));
-      if (res.dev_otp) {
+      if (import.meta.env.DEV && res.dev_otp) {
         pushToast(`Dev verification OTP: ${res.dev_otp}`, { variant: 'info' });
       }
       navigateTo('/verify-email');
@@ -1019,11 +1045,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         navigateTo('/login');
         return;
       }
-      setUserEmail(cleanEmail);
-      setIsAuthenticated(true);
-      setEmailVerified(false);
-      localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: true }));
-      navigateTo('/verify-email');
+      const msg = err instanceof Error ? err.message : 'Registration failed. Please try again.';
+      pushToast(msg, { variant: 'error' });
     }
   };
 
@@ -1040,17 +1063,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       void AuthAPI.verifyEmail(userEmail, code.trim())
         .then(async () => {
           setEmailVerified(true);
-          pushToast('Email verified (+2 free starter credits activated).', { variant: 'success' });
+          pushToast('Email verified (+2 free starter threads activated).', { variant: 'success' });
           setTimeout(async () => {
             const w = await BillingAPI.getBalance().catch(() => null);
             if (w) setCreditBalance(w.available_credits);
           }, 1200);
           navigateTo('/onboarding');
         })
-        .catch(() => {
-          setEmailVerified(true);
-          pushToast('Email verified.', { variant: 'success' });
-          navigateTo('/onboarding');
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Invalid or expired verification code.';
+          pushToast(msg, { variant: 'error' });
         });
       return true;
     }
@@ -1089,24 +1111,28 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   // Profile actions
-  const saveProfile = async (payload: UserProfilePayload): Promise<FullProfileResponse> => {
-    try {
-      const res = currentProfile?.id
-        ? await ProfileAPI.updateProfile(currentProfile.id, payload)
-        : await ProfileAPI.createProfile(payload);
-      setCurrentProfile(res.data);
-      const primary =
-        res.data.profile.career_personas.find((p) => p.is_primary) || res.data.profile.career_personas[0];
-      if (primary) setActivePersonaId(primary.persona_id);
-      pushToast('Master Profile saved.', { variant: 'success' });
-      return res.data;
-    } catch {
-      const fallback: FullProfileResponse = { id: currentProfile?.id || 1, profile: payload };
-      setCurrentProfile(fallback);
-      pushToast('Master Profile saved locally.', { variant: 'success' });
-      return fallback;
-    }
-  };
+  const saveProfile = useCallback(
+    async (payload: UserProfilePayload): Promise<FullProfileResponse> => {
+      try {
+        const res = currentProfile?.id
+          ? await ProfileAPI.updateProfile(currentProfile.id, payload)
+          : await ProfileAPI.createProfile(payload);
+        setCurrentProfile(res.data);
+        const primary =
+          res.data.profile.career_personas.find((p) => p.is_primary) ||
+          res.data.profile.career_personas[0];
+        if (primary) setActivePersonaId(primary.persona_id);
+        pushToast('Master Profile saved.', { variant: 'success' });
+        return res.data;
+      } catch {
+        const fallback: FullProfileResponse = { id: currentProfile?.id || 1, profile: payload };
+        setCurrentProfile(fallback);
+        pushToast('Master Profile saved locally.', { variant: 'success' });
+        return fallback;
+      }
+    },
+    [currentProfile?.id, pushToast]
+  );
 
   const setPrimaryPersona = async (personaId: string) => {
     setActivePersonaId(personaId);
@@ -1170,7 +1196,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const order = await BillingAPI.createCheckout(packId, creditCurrency, paymentMethod);
         if (order.fawry_ref_code) {
           pushToast(
-            `Fawry reference ${order.fawry_ref_code} created for ${pack.name}. Credits activate once payment settles.`,
+            `Fawry reference ${order.fawry_ref_code} created for ${pack.name}. Threads activate once payment settles.`,
             { variant: 'info' }
           );
         } else {
@@ -1178,7 +1204,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             window.open(order.checkout_url, '_blank', 'noopener,noreferrer');
           }
           pushToast(
-            `Checkout created via ${order.provider} (Order ${order.provider_order_id}). Polling wallet for settled credits.`,
+            `Checkout created via ${order.provider} (Order ${order.provider_order_id}). Polling wallet for settled threads.`,
             { variant: 'info' }
           );
         }
@@ -1231,13 +1257,13 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         id: `led_${Date.now()}`,
         date: 'Today',
         action: `${pack.name} Pack (${pack.prices[creditCurrency].label})`,
-        jobTarget: `${pack.credits} non-expiring credits`,
+        jobTarget: `${pack.credits} non-expiring threads`,
         delta: pack.credits,
         balanceAfter: nextBal,
       },
       ...prev,
     ]);
-    pushToast(`Added ${pack.credits} demo credits to your wallet.`, { variant: 'success' });
+    pushToast(`Added ${pack.credits} demo threads to your wallet.`, { variant: 'success' });
     if (outOfCreditsState && nextBal >= outOfCreditsState.requiredCredits) {
       const resumeFn = outOfCreditsState.onResume;
       setOutOfCreditsState(null);
@@ -1700,8 +1726,36 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       navigateTo(`/jobs/${intent.jobId}`);
       return;
     }
+    if (intent.type === 'ingest_url' && intent.url) {
+      void ingestJobUrlOrText(intent.url, { onlySaveInterest: true }).finally(() => {
+        navigateTo('/radar?tab=saved');
+      });
+      return;
+    }
+    if (intent.type === 'ingest_jd' && intent.jdText) {
+      void ingestJobUrlOrText(intent.jdText, { onlySaveInterest: true }).finally(() => {
+        navigateTo('/radar?tab=saved');
+      });
+      return;
+    }
     if (intent.type === 'ingest_url' || intent.type === 'ingest_jd') {
       navigateTo('/radar?tab=saved');
+      return;
+    }
+    if (intent.type === 'open_feature' && intent.route) {
+      navigateTo(intent.route);
+      return;
+    }
+    if (intent.type === 'cv_upload') {
+      if (intent.parsedProfile && currentProfile?.profile) {
+        void saveProfile({
+          ...currentProfile.profile,
+          ...intent.parsedProfile,
+          personal_info:
+            intent.parsedProfile.personal_info || currentProfile.profile.personal_info,
+        });
+      }
+      navigateTo('/onboarding');
       return;
     }
     if (intent.type === 'search') {
@@ -1709,7 +1763,16 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
     navigateTo(defaultHomeRoute);
-  }, [pendingIntent, navigateTo, defaultHomeRoute, radarJobs, openJobInStudio]);
+  }, [
+    pendingIntent,
+    navigateTo,
+    defaultHomeRoute,
+    radarJobs,
+    openJobInStudio,
+    ingestJobUrlOrText,
+    currentProfile,
+    saveProfile,
+  ]);
 
   const resetAllPaneWidths = () => {
     Object.keys(localStorage)
