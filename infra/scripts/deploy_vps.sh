@@ -4,8 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
+HTTP_IP_MODE=false
+if [[ "${1:-}" == "--http-ip" ]]; then
+  HTTP_IP_MODE=true
+fi
+
 if [[ ! -f .env ]]; then
-  echo "ERROR: .env not found. Run: python3 infra/scripts/generate_prod_env.py --domain yourdomain.com --acme-email you@yourdomain.com" >&2
+  echo "ERROR: .env not found. Run generate_prod_env.py first." >&2
   exit 1
 fi
 
@@ -19,10 +24,14 @@ if grep -qE 'dev_internal_hmac_secret|tailored_dev_superpass|tailored_redis_dev_
   exit 1
 fi
 
-# Sync Traefik cors-frontend origin list with API_DOMAIN from .env if present
-API_DOMAIN="$(grep -E '^API_DOMAIN=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
-if [[ -n "${API_DOMAIN:-}" && -f infra/traefik/dynamic/routes.yml ]]; then
-  python3 - "$API_DOMAIN" <<'PY'
+COMPOSE_FILES=(-f docker-compose.yml)
+if [[ "$HTTP_IP_MODE" == "true" ]]; then
+  COMPOSE_FILES+=(-f infra/compose/compose.ip-http.yml)
+else
+  # Sync Traefik cors-frontend origin list with API_DOMAIN from .env if present
+  API_DOMAIN="$(grep -E '^API_DOMAIN=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+  if [[ -n "${API_DOMAIN:-}" && -f infra/traefik/dynamic/routes.yml ]]; then
+    python3 - "$API_DOMAIN" <<'PY'
 import sys
 from pathlib import Path
 
@@ -34,7 +43,8 @@ new_block = f'          - "https://{domain}"\n          - "https://www.{domain}"
 if old_block in text:
     p.write_text(text.replace(old_block, new_block, 1), encoding="utf-8")
 PY
+  fi
 fi
 
-docker compose --profile infra --profile core --profile ai --profile workers up -d --build
-docker compose --profile infra --profile core --profile ai --profile workers ps
+docker compose "${COMPOSE_FILES[@]}" --profile infra --profile core --profile ai --profile workers up -d --build
+docker compose "${COMPOSE_FILES[@]}" --profile infra --profile core --profile ai --profile workers ps

@@ -171,3 +171,36 @@ def test_generate_prod_env_produces_valid_production_secrets(tmp_path):
         cors_allow_origins=kv["CORS_ALLOW_ORIGINS"],
     )
     s.validate_production_settings()
+
+    ip_out = tmp_path / ".env.ip"
+    mod.generate_prod_env(
+        ip="169.58.140.251",
+        template_path=ROOT / ".env.example",
+        output_path=ip_out,
+    )
+    ip_kv = {
+        line.split("=", 1)[0].strip(): line.split("=", 1)[1].strip()
+        for line in ip_out.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    assert ip_kv["ENVIRONMENT"] == "production"
+    assert ip_kv["CORS_ALLOW_ORIGINS"] == "http://169.58.140.251"
+    ServiceSettings(
+        environment=ip_kv["ENVIRONMENT"],
+        internal_hmac_secret=ip_kv["INTERNAL_HMAC_SECRET"],
+        audit_actor_salt=ip_kv["AUDIT_ACTOR_SALT"],
+        cors_allow_origins=ip_kv["CORS_ALLOW_ORIGINS"],
+    ).validate_production_settings()
+
+
+def test_http_ip_override_config():
+    traefik_ip = _load_yaml("infra/traefik/traefik.ip-http.yml")
+    assert traefik_ip["api"]["insecure"] is False
+    assert traefik_ip["entryPoints"]["web"]["address"] == ":80"
+
+    routes_ip = _load_yaml("infra/traefik/dynamic-ip/routes.yml")
+    routers_ip = routes_ip["http"]["routers"]
+    assert "phase0-probe" not in routers_ip
+    assert "auth-forward" in routers_ip["profile-public-parse"]["middlewares"]
+    assert routers_ip["frontend-spa"]["priority"] == 1
+    assert routers_ip["frontend-spa"]["entryPoints"] == ["web"]

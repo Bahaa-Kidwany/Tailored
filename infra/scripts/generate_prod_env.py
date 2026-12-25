@@ -15,8 +15,9 @@ def _random_secret(nbytes: int = 24) -> str:
 
 def generate_prod_env(
     *,
-    domain: str,
-    acme_email: str,
+    domain: str = "",
+    acme_email: str = "",
+    ip: str = "",
     template_path: Path,
     output_path: Path,
     force: bool = False,
@@ -24,18 +25,29 @@ def generate_prod_env(
     if output_path.exists() and not force:
         raise FileExistsError(f"{output_path} already exists; pass --force to overwrite.")
 
-    clean_domain = domain.strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
-    if not clean_domain or "." not in clean_domain:
-        raise ValueError(f"Invalid domain: {domain!r}")
-    if "@" not in acme_email:
-        raise ValueError(f"Invalid ACME email: {acme_email!r}")
+    clean_ip = ip.strip()
+    if clean_ip:
+        api_domain = clean_ip
+        cors_origins = f"http://{clean_ip}"
+        langfuse_host = f"http://{clean_ip}:3001"
+        resolved_email = acme_email.strip() or "admin@example.com"
+    else:
+        clean_domain = domain.strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
+        if not clean_domain or "." not in clean_domain:
+            raise ValueError(f"Invalid domain: {domain!r}")
+        if "@" not in acme_email:
+            raise ValueError(f"Invalid ACME email: {acme_email!r}")
+        api_domain = clean_domain
+        cors_origins = f"https://{clean_domain},https://www.{clean_domain}"
+        langfuse_host = f"https://{clean_domain}"
+        resolved_email = acme_email.strip()
 
     redis_password = _random_secret(24)
     replacements: Dict[str, str] = {
         "ENVIRONMENT": "production",
-        "API_DOMAIN": clean_domain,
-        "ACME_EMAIL": acme_email.strip(),
-        "CORS_ALLOW_ORIGINS": f"https://{clean_domain},https://www.{clean_domain}",
+        "API_DOMAIN": api_domain,
+        "ACME_EMAIL": resolved_email,
+        "CORS_ALLOW_ORIGINS": cors_origins,
         "VITE_API_BASE_URL": "/api/v1",
         "POSTGRES_SUPERPASS": _random_secret(24),
         "AUTH_DB_PASSWORD": _random_secret(20),
@@ -59,7 +71,7 @@ def generate_prod_env(
         "LANGFUSE_NEXTAUTH_SECRET": _random_secret(32),
         "LANGFUSE_SALT": _random_secret(24),
         "LANGFUSE_ENCRYPTION_KEY": secrets.token_hex(32),
-        "LANGFUSE_HOST": f"https://{clean_domain}",
+        "LANGFUSE_HOST": langfuse_host,
     }
 
     lines = template_path.read_text(encoding="utf-8").splitlines()
@@ -85,16 +97,21 @@ def generate_prod_env(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate production .env for single-VPS deployment.")
-    parser.add_argument("--domain", required=True, help="Primary domain name, e.g. app.example.com")
-    parser.add_argument("--acme-email", required=True, help="Email for Let's Encrypt TLS certificates")
+    parser.add_argument("--domain", default="", help="Primary domain name, e.g. app.example.com")
+    parser.add_argument("--acme-email", default="", help="Email for Let's Encrypt TLS certificates")
+    parser.add_argument("--ip", default="", help="Public IPv4 for pre-domain HTTP-only testing")
     parser.add_argument("--template", default=".env.example", help="Template .env file path")
     parser.add_argument("--output", default=".env", help="Output .env file path")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output file")
     args = parser.parse_args()
 
+    if not args.ip and not (args.domain and args.acme_email):
+        parser.error("Provide either --ip <ipv4> OR both --domain and --acme-email.")
+
     out = generate_prod_env(
         domain=args.domain,
         acme_email=args.acme_email,
+        ip=args.ip,
         template_path=Path(args.template),
         output_path=Path(args.output),
         force=args.force,
