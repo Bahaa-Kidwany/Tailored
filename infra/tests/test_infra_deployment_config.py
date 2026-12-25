@@ -107,3 +107,67 @@ def test_env_example_covers_production_settings_and_no_alembic_dev_pass():
 
     alembic_text = (ROOT / "infra/migrations/alembic.ini").read_text(encoding="utf-8")
     assert "tailored_dev_superpass" not in alembic_text
+
+
+def test_single_vps_frontend_container_and_traefik_spa_route():
+    core = _load_yaml("infra/compose/compose.core.yml")
+    fe = core["services"]["frontend"]
+    assert "mem_limit" in fe
+    assert "healthcheck" in fe
+    assert "ports" not in fe
+    assert "internal_mesh" in fe["networks"]
+
+    dockerfile = (ROOT / "frontend/Dockerfile").read_text(encoding="utf-8")
+    assert ":latest" not in dockerfile
+    assert "EXPOSE 8080" in dockerfile
+    assert "VITE_API_BASE_URL" in dockerfile
+
+    nginx_conf = (ROOT / "frontend/nginx.conf").read_text(encoding="utf-8")
+    assert "try_files $uri $uri/ /index.html;" in nginx_conf
+    assert "location = /healthz" in nginx_conf
+
+    routes = _load_yaml("infra/traefik/dynamic/routes.yml")
+    fe_router = routes["http"]["routers"]["frontend-spa"]
+    assert fe_router["priority"] == 1
+    assert fe_router["entryPoints"] == ["websecure"]
+    assert fe_router["tls"]["certResolver"] == "letsencrypt"
+    assert routes["http"]["services"]["frontend-svc"]["loadBalancer"]["servers"][0]["url"] == "http://frontend:8080"
+
+
+def test_generate_prod_env_produces_valid_production_secrets(tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("generate_prod_env", ROOT / "infra/scripts/generate_prod_env.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    out_file = tmp_path / ".env"
+    mod.generate_prod_env(
+        domain="tailored.example.com",
+        acme_email="ops@tailored.example.com",
+        template_path=ROOT / ".env.example",
+        output_path=out_file,
+    )
+    text = out_file.read_text(encoding="utf-8")
+    assert "dev_internal_hmac_secret" not in text
+    assert "tailored_dev_superpass" not in text
+    assert "tailored_redis_dev_pass" not in text
+
+    kv = {
+        line.split("=", 1)[0].strip(): line.split("=", 1)[1].strip()
+        for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#") and "=" in line
+    }
+    assert kv["ENVIRONMENT"] == "production"
+    assert kv["REDIS_PASSWORD"] in kv["REDIS_URL"]
+    assert kv["CORS_ALLOW_ORIGINS"] == "https://tailored.example.com,https://www.tailored.example.com"
+
+    # Interconnected check with ServiceSettings.validate_production_settings()
+    s = ServiceSettings(
+        environment=kv["ENVIRONMENT"],
+        internal_hmac_secret=kv["INTERNAL_HMAC_SECRET"],
+        audit_actor_salt=kv["AUDIT_ACTOR_SALT"],
+        cors_allow_origins=kv["CORS_ALLOW_ORIGINS"],
+    )
+    s.validate_production_settings()

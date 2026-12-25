@@ -235,6 +235,15 @@ http:
       middlewares: [auth-forward, rate-limit-default, cors-frontend, security-headers]
       service: telemetry-audit-svc
 
+    frontend-spa:
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      priority: 1
+      rule: "PathPrefix(`/`)"
+      middlewares: [rate-limit-default, security-headers]
+      service: frontend-svc
+
   services:
     auth-svc:
       loadBalancer:
@@ -278,3 +287,7 @@ http:
       loadBalancer:
         servers:
           - url: "http://telemetry-audit-service:8009"
+    frontend-svc:
+      loadBalancer:
+        servers:
+          - url: "http://frontend:8080"
