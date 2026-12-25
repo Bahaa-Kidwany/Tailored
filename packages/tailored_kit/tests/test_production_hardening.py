@@ -39,7 +39,17 @@ def _generate_rsa_pair(kid: str = "k1"):
     return priv_pem, jwk_dict
 
 
-def test_production_settings_validation_variants():
+def test_production_settings_validation_variants(monkeypatch):
+    # Env var comma-separated CORS_ALLOW_ORIGINS must not crash pydantic-settings EnvSettingsSource
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "http://169.58.140.251,https://tailored.app")
+    env_loaded = ServiceSettings(
+        environment="production",
+        internal_hmac_secret="prod_hmac_secret_123456",
+        audit_actor_salt="prod_salt_value_123456",
+    )
+    assert env_loaded.cors_allow_origins == ["http://169.58.140.251", "https://tailored.app"]
+    monkeypatch.delenv("CORS_ALLOW_ORIGINS", raising=False)
+
     # Dev allows dev_ secrets and wildcard CORS
     dev = ServiceSettings(environment="development", cors_allow_origins="*")
     dev.validate_production_settings()

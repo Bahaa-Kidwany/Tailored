@@ -1,6 +1,6 @@
 services:
   traefik-gateway:
     volumes:
-      - ../../infra/traefik/traefik.ip-http.yml:/etc/traefik/traefik.yml:ro
-      - ../../infra/traefik/dynamic-ip:/etc/traefik/dynamic:ro
+      - ./infra/traefik/traefik.ip-http.yml:/etc/traefik/traefik.yml:ro
+      - ./infra/traefik/dynamic-ip:/etc/traefik/dynamic:ro
       - traefik_certs:/letsencrypt

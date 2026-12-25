@@ -1,6 +1,6 @@
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class ServiceSettings(BaseSettings):
@@ -30,7 +30,7 @@ class ServiceSettings(BaseSettings):
     internal_hmac_secret: str = "dev_internal_hmac_secret_change_in_prod"
     audit_actor_salt: str = "dev_audit_actor_salt_change_in_prod"
 
-    cors_allow_origins: list[str] = ["*"]
+    cors_allow_origins: Annotated[list[str], NoDecode] = ["*"]
     default_feature_key: Optional[str] = None
 
     @field_validator("cors_allow_origins", mode="before")
