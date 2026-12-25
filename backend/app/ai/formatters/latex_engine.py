@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
-from typing import Tuple, List, Optional
+from typing import Tuple, List, Optional, Any
 
 LATEX_COMPILER_CANDIDATES = ("pdflatex", "xelatex", "lualatex", "tectonic")
 
@@ -78,10 +78,12 @@ def _clean_latex_inline(text: str) -> str:
     """Converts inline LaTeX markup to clean human-readable plain text."""
     s = text
     s = re.sub(r"(?<!\\)%.*$", "", s, flags=re.MULTILINE)
+    s = re.sub(r"\\begin\{minipage\}(?:\[[^\]]*\])?\{[^{}]*\}", "", s)
     s = re.sub(r"\\(?:begin|end)\{[^{}]*\}(?:\[[^\]]*\])?", "", s)
     s = s.replace(r"\&", "&").replace(r"\%", "%").replace(r"\$", "$").replace(r"\#", "#").replace(r"\_", "_")
     s = s.replace(r"\{", "{").replace(r"\}", "}")
     s = s.replace(r"\textbackslash{}", "\\").replace(r"\textasciitilde{}", "~").replace(r"\textasciicircum{}", "^")
+    s = s.replace(r"\textbar", "|").replace(r"\;", " ")
     s = s.replace(r"$\cdot$", " | ").replace(r"$|$", " | ").replace("--", "–").replace("~", "  ")
     # Convert \href{url}{display} -> display
     for _ in range(3):
@@ -91,7 +93,8 @@ def _clean_latex_inline(text: str) -> str:
     s = re.sub(r"\\hfill\b", "   ", s)
     s = re.sub(r"\\\\(?:\[[^\]]*\])?", "", s)
     s = re.sub(r"\\(?:vspace|needspace|hspace)\{[^}]*\}", "", s)
-    s = re.sub(r"\\(?:hrule|newline|item|resumeSubHeadingListStart|resumeSubHeadingListEnd|resumeItemListStart|resumeItemListEnd)\b", "", s)
+    s = re.sub(r"\\nopagebreak(?:\[\d+\])?", "", s)
+    s = re.sub(r"\\(?:hrule|newline|noindent|par|item|resumeSubHeadingListStart|resumeSubHeadingListEnd|resumeItemListStart|resumeItemListEnd)\b", "", s)
     for _ in range(5):
         s = re.sub(
             r"\\(?:textbf|textit|emph|underline|text|textnormal|small|large|LARGE|huge|normalsize|scriptsize)\{([^{}]*)\}",
@@ -112,7 +115,8 @@ def _latex_to_reportlab_xml(text: str) -> str:
     if not text:
         return ""
     s = re.sub(r"(?<!\\)%.*$", "", text, flags=re.MULTILINE)
-    # Strip LaTeX environment wrappers like \begin{justify}, \end{justify}, \begin{itemize}[leftmargin=0.15in, label={}]
+    # Strip LaTeX environment wrappers like \begin{justify}, \end{justify}, \begin{minipage}{\textwidth}, \begin{itemize}[leftmargin=0.15in, label={}]
+    s = re.sub(r"\\begin\{minipage\}(?:\[[^\]]*\])?\{[^{}]*\}", "", s)
     s = re.sub(r"\\(?:begin|end)\{[^{}]*\}(?:\[[^\]]*\])?", "", s)
 
     # Remove inline Link icon tags like {\href{...}{Link {\scriptsize\faLink}}} or convert to clean link
@@ -124,7 +128,7 @@ def _latex_to_reportlab_xml(text: str) -> str:
 
     # Unescape LaTeX specials to placeholders before XML escaping
     s = s.replace(r"\&", "&").replace(r"\%", "%").replace(r"\$", "$").replace(r"\#", "#").replace(r"\_", "_")
-    s = s.replace(r"\textasciitilde{}", "~").replace(r"$|$", " | ").replace("--", "–")
+    s = s.replace(r"\textasciitilde{}", "~").replace(r"\textbar", "|").replace(r"\;", " ").replace(r"$|$", " | ").replace("--", "–")
     s = re.sub(r"\\raisebox\{[^{}]*\}(?:\{[^{}]*\})?", "", s)
     s = re.sub(r"\\faPhone\b\s*\\?", "Tel: ", s)
     s = re.sub(r"\\faEnvelope\b\s*\\?", "", s)
@@ -132,7 +136,8 @@ def _latex_to_reportlab_xml(text: str) -> str:
     s = re.sub(r"\\faGithub\b\s*\\?", "", s)
     s = re.sub(r"\\fa[A-Za-z0-9]+\b\s*\\?", "", s)
     s = re.sub(r"\\(?:vspace|needspace|hspace)\{[^}]*\}", "", s)
-    s = re.sub(r"\\(?:newline|item|resumeSubHeadingListStart|resumeSubHeadingListEnd|resumeItemListStart|resumeItemListEnd)\b", "", s)
+    s = re.sub(r"\\nopagebreak(?:\[\d+\])?", "", s)
+    s = re.sub(r"\\(?:newline|noindent|par|item|resumeSubHeadingListStart|resumeSubHeadingListEnd|resumeItemListStart|resumeItemListEnd)\b", "", s)
     s = re.sub(r"\\\\(?:\[[^\]]*\])?", "", s)
 
     # Convert \href{url}{label} into token markers before XML escaping
@@ -209,9 +214,19 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
             Table,
             TableStyle,
             HRFlowable,
+            KeepTogether,
         )
 
         raw_tex = tex_path.read_text(encoding="utf-8")
+        style_m = re.search(r"^% TAILORED_STYLE:\s*layout=([a-z_]+)\s+font=([a-z_]+)", raw_tex, flags=re.MULTILINE)
+        eff_layout = style_m.group(1) if style_m else "classic"
+        eff_font = style_m.group(2) if style_m else "classic_cm"
+        is_sans = eff_font in ("fira_sans", "roboto", "source_sans")
+        font_reg = "Helvetica" if is_sans else "Times-Roman"
+        font_bold = "Helvetica-Bold" if is_sans else "Times-Bold"
+        font_ital = "Helvetica-Oblique" if is_sans else "Times-Italic"
+        header_align = TA_LEFT if eff_layout in ("modern_left", "minimal_clean") else TA_CENTER
+
         parts = split_latex_document(raw_tex)
         body = parts[1] if parts else raw_tex
         body = re.sub(r"(?<!\\)%.*$", "", body, flags=re.MULTILINE)
@@ -232,34 +247,34 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
 
         style_name = ParagraphStyle(
             "CvName",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=18.5,
             leading=22,
-            alignment=TA_CENTER,
+            alignment=header_align,
             textColor=colors.black,
             spaceAfter=3,
         )
         style_loc = ParagraphStyle(
             "CvLoc",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.8,
             leading=12.5,
-            alignment=TA_CENTER,
+            alignment=header_align,
             textColor=colors.black,
             spaceAfter=3,
         )
         style_contact = ParagraphStyle(
             "CvContact",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.0,
             leading=11.5,
-            alignment=TA_CENTER,
+            alignment=header_align,
             textColor=colors.black,
             spaceAfter=6,
         )
         style_section = ParagraphStyle(
             "CvSection",
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=11.0,
             leading=13,
             alignment=TA_LEFT,
@@ -269,7 +284,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_justify = ParagraphStyle(
             "CvJustify",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.3,
             leading=12.4,
             alignment=TA_JUSTIFY,
@@ -278,7 +293,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_sub_left = ParagraphStyle(
             "CvSubLeft",
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9.8,
             leading=12.4,
             alignment=TA_LEFT,
@@ -286,7 +301,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_sub_right = ParagraphStyle(
             "CvSubRight",
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9.3,
             leading=12.4,
             alignment=TA_RIGHT,
@@ -294,7 +309,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_sub2_left = ParagraphStyle(
             "CvSub2Left",
-            fontName="Helvetica-Oblique",
+            fontName=font_ital,
             fontSize=9.1,
             leading=11.6,
             alignment=TA_LEFT,
@@ -302,7 +317,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_sub2_right = ParagraphStyle(
             "CvSub2Right",
-            fontName="Helvetica-Oblique",
+            fontName=font_ital,
             fontSize=9.1,
             leading=11.6,
             alignment=TA_RIGHT,
@@ -310,7 +325,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_proj_left = ParagraphStyle(
             "CvProjLeft",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.5,
             leading=12.4,
             alignment=TA_LEFT,
@@ -318,7 +333,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_bullet = ParagraphStyle(
             "CvBullet",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.2,
             leading=12.0,
             alignment=TA_JUSTIFY,
@@ -329,7 +344,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_subbullet = ParagraphStyle(
             "CvSubBullet",
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9.0,
             leading=11.5,
             alignment=TA_LEFT,
@@ -340,7 +355,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
         )
         style_skill_row = ParagraphStyle(
             "CvSkillRow",
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=9.2,
             leading=12.2,
             alignment=TA_JUSTIFY,
@@ -351,8 +366,8 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
 
         story = []
 
-        # 1. Parse \begin{center} ... \end{center} Header Block
-        center_m = re.search(r"\\begin\{center\}([\s\S]*?)\\end\{center\}", body)
+        # 1. Parse \begin{center} or \begin{flushleft} Header Block
+        center_m = re.search(r"\\begin\{(?:center|flushleft)\}([\s\S]*?)\\end\{(?:center|flushleft)\}", body)
         if center_m:
             center_content = center_m.group(1)
             # Split header into logical rows by \\, \vspace{...}, or newlines
@@ -372,7 +387,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
                 if contact_parts:
                     story.append(Paragraph(" &nbsp;~&nbsp; ".join(contact_parts), style_contact))
 
-        # 2. Split body by \section{...}
+        # 2. Split body by \section{...} and wrap sections in KeepTogether
         sec_matches = list(re.finditer(r"\\section\*?\{([^}]*)\}", body))
         for s_idx, sec_m in enumerate(sec_matches):
             sec_title = _clean_latex_inline(sec_m.group(1)).upper()
@@ -380,29 +395,31 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
             sec_end = sec_matches[s_idx + 1].start() if s_idx + 1 < len(sec_matches) else len(body)
             sec_body = body[sec_start:sec_end]
 
-            story.append(Paragraph(sec_title, style_section))
-            story.append(
+            sec_header_flowables = [
+                Paragraph(sec_title, style_section),
                 HRFlowable(
                     width="100%",
                     thickness=0.8,
                     color=colors.black,
                     spaceBefore=1,
                     spaceAfter=6,
-                )
-            )
+                ),
+            ]
 
             sec_low = sec_title.lower()
 
             # A. PROFILE SECTION
             if "profile" in sec_low or "summary" in sec_low:
                 prof_xml = _latex_to_reportlab_xml(sec_body)
+                sec_flowables = list(sec_header_flowables)
                 if prof_xml:
-                    story.append(Paragraph(prof_xml, style_justify))
+                    sec_flowables.append(Paragraph(prof_xml, style_justify))
+                story.append(KeepTogether(sec_flowables))
                 continue
 
             # B. TECHNICAL SKILLS SECTION
             if "skill" in sec_low:
-                # Split by \\ or \vspace
+                sec_flowables = list(sec_header_flowables)
                 raw_skill_lines = re.split(r"\\\\|\\vspace\{[^}]*\}", sec_body)
                 for r_line in raw_skill_lines:
                     cleaned_check = _clean_latex_inline(r_line)
@@ -412,20 +429,22 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
                         continue
                     row_xml = _latex_to_reportlab_xml(r_line)
                     if row_xml:
-                        story.append(Paragraph(row_xml, style_skill_row))
+                        sec_flowables.append(Paragraph(row_xml, style_skill_row))
+                story.append(KeepTogether(sec_flowables))
                 continue
 
             # C. LANGUAGES SECTION
             if "language" in sec_low:
+                sec_flowables = list(sec_header_flowables)
                 lang_lines = re.split(r"\\newline|\\\\|\n", sec_body)
                 for l_line in lang_lines:
                     if not _clean_latex_inline(l_line):
                         continue
-                    story.append(Paragraph(_latex_to_reportlab_xml(l_line), style_justify))
+                    sec_flowables.append(Paragraph(_latex_to_reportlab_xml(l_line), style_justify))
+                story.append(KeepTogether(sec_flowables))
                 continue
 
-            # D. SECTIONS WITH \resumeSubheading AND/OR \resumeProjectHeading (Experience, Projects, Education, Certificates)
-            # Tokenize sec_body into ordered macro events
+            # D. SECTIONS WITH \resumeSubheading AND/OR \resumeProjectHeading (Experience, Projects, Education, Certificates, Custom)
             sub_calls = [
                 ("subheading", args, st, en)
                 for args, st, en in _extract_balanced_macros(sec_body, "resumeSubheading", 4)
@@ -437,20 +456,23 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
             all_headings = sorted(sub_calls + proj_calls, key=lambda x: x[2])
 
             if not all_headings:
-                # Fallback for simple bullet/text section
+                sec_flowables = list(sec_header_flowables)
                 items = _extract_balanced_macros(sec_body, "resumeItem", 1)
                 if items:
                     for args, _, _ in items:
-                        story.append(Paragraph(f"• {_latex_to_reportlab_xml(args[0])}", style_bullet))
+                        sec_flowables.append(Paragraph(f"• {_latex_to_reportlab_xml(args[0])}", style_bullet))
                 else:
                     xml_txt = _latex_to_reportlab_xml(sec_body)
                     if xml_txt:
-                        story.append(Paragraph(xml_txt, style_justify))
+                        sec_flowables.append(Paragraph(xml_txt, style_justify))
+                story.append(KeepTogether(sec_flowables))
                 continue
 
+            entry_groups: List[List[Any]] = []
             for h_idx, (h_kind, h_args, h_start, h_end) in enumerate(all_headings):
                 next_h_start = all_headings[h_idx + 1][2] if h_idx + 1 < len(all_headings) else len(sec_body)
                 chunk_after = sec_body[h_end:next_h_start]
+                entry_flowables: List[Any] = []
 
                 if h_kind == "subheading":
                     c1 = _latex_to_reportlab_xml(h_args[0])
@@ -472,7 +494,7 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
                             ("VALIGN", (0, 0), (-1, -1), "TOP"),
                         ])
                     )
-                    story.append(tbl)
+                    entry_flowables.append(tbl)
                 else:
                     p1 = _latex_to_reportlab_xml(h_args[0])
                     p2 = _latex_to_reportlab_xml(h_args[1])
@@ -492,27 +514,25 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
                             ("VALIGN", (0, 0), (-1, -1), "TOP"),
                         ])
                     )
-                    story.append(tbl)
+                    entry_flowables.append(tbl)
 
-                # Check for text before \resumeItemListStart (e.g. role intro paragraph, 'Key achievements:', or 'Grade: 3.11/4')
                 list_start_m = re.search(r"\\resumeItemListStart", chunk_after)
                 pre_list_text = chunk_after[: list_start_m.start()] if list_start_m else chunk_after
                 pre_list_clean = re.sub(
-                    r"\\(?:resumeSubHeadingListEnd|resumeSubHeadingListStart|vspace\{[^}]*\}|needspace\{[^}]*\}|begin\{samepage\}|end\{samepage\})",
+                    r"\\(?:resumeSubHeadingListEnd|resumeSubHeadingListStart|vspace\{[^}]*\}|needspace\{[^}]*\}|begin\{samepage\}|end\{samepage\}|begin\{minipage\}(?:\[[^\]]*\])?\{[^{}]*\}|end\{minipage\}|noindent|par|nopagebreak(?:\[\d+\])?)",
                     "",
                     pre_list_text,
                 )
                 for pre_line in pre_list_clean.splitlines():
                     cleaned_pre = _clean_latex_inline(pre_line)
                     if cleaned_pre:
-                        story.append(Paragraph(_latex_to_reportlab_xml(pre_line), style_justify))
+                        entry_flowables.append(Paragraph(_latex_to_reportlab_xml(pre_line), style_justify))
 
-                # Extract \resumeItem{...} and any nested \item \textbf{Stack: ...}
                 res_items = _extract_balanced_macros(chunk_after, "resumeItem", 1)
                 for r_idx, (r_args, _, r_end) in enumerate(res_items):
                     bullet_xml = _latex_to_reportlab_xml(r_args[0])
                     if bullet_xml:
-                        story.append(Paragraph(f"• {bullet_xml}", style_bullet))
+                        entry_flowables.append(Paragraph(f"• {bullet_xml}", style_bullet))
 
                     r_next_start = res_items[r_idx + 1][1] if r_idx + 1 < len(res_items) else len(chunk_after)
                     between_text = chunk_after[r_end:r_next_start]
@@ -520,9 +540,23 @@ def _generate_fallback_ats_pdf(tex_path: Path, pdf_path: Path) -> bool:
                     if stack_m:
                         stack_xml = _latex_to_reportlab_xml(stack_m.group(1))
                         if stack_xml:
-                            story.append(Paragraph(f"- {stack_xml}", style_subbullet))
+                            entry_flowables.append(Paragraph(f"- {stack_xml}", style_subbullet))
 
-                story.append(Spacer(1, 3))
+                entry_flowables.append(Spacer(1, 3))
+                entry_groups.append(entry_flowables)
+
+            # Keep small sections (Education, Certificates, <= 2 compact entries) wholly together;
+            # for tall multi-entry sections, keep section header + first entry together, and each remaining entry together.
+            if entry_groups:
+                if len(entry_groups) <= 2 or "education" in sec_low or "certif" in sec_low:
+                    flat = list(sec_header_flowables)
+                    for eg in entry_groups:
+                        flat.extend(eg)
+                    story.append(KeepTogether(flat))
+                else:
+                    story.append(KeepTogether([*sec_header_flowables, *entry_groups[0]]))
+                    for eg in entry_groups[1:]:
+                        story.append(KeepTogether(eg))
 
         doc.build(story)
         return pdf_path.exists()
@@ -578,6 +612,8 @@ STANDARD_CV_TEMPLATE_TOKENS = {
     r"\end{itemize}",
     r"\begin{samepage}",
     r"\end{samepage}",
+    r"\begin{minipage}",
+    r"\end{minipage}",
     r"\begin{tabular*}",
     r"\end{tabular*}",
     r"\section",
@@ -599,6 +635,8 @@ STANDARD_CV_TEMPLATE_TOKENS = {
     r"\underline",
     r"\text",
     r"\textnormal",
+    r"\textbar",
+    r"\;",
     r"\small",
     r"\scriptsize",
     r"\normalsize",
@@ -608,6 +646,12 @@ STANDARD_CV_TEMPLATE_TOKENS = {
     r"\scshape",
     r"\raggedright",
     r"\needspace",
+    r"\nopagebreak",
+    r"\noindent",
+    r"\par",
+    r"\widowpenalty",
+    r"\clubpenalty",
+    r"\displaywidowpenalty",
     r"\vspace",
     r"\newline",
     r"\hfill",
@@ -713,30 +757,26 @@ def compile_latex(artifact_folder: Path) -> Tuple[str, List[str], List[str]]:
             source = re.sub(r"\\pdfgentounicode\s*=\s*1", "% pdfgentounicode omitted for XeTeX/Tectonic", source)
             if r"\usepackage{amsmath}" not in source:
                 source = re.sub(r"(\\documentclass[^\n]*\n)", r"\1\\usepackage{amsmath}\n", source, count=1)
-            source = source.replace(
-                r"\begin{document}",
-                "% Compatibility for templates that use \\text without amsmath\n"
-                r"\providecommand{\text}[1]{#1}"
-                "\n"
-                r"\begin{document}",
-                1,
-            )
-            # Ensure amsmath and needspace are available for compatibility
-            if r"\usepackage{amsmath}" not in source:
-                source = re.sub(r"(\\documentclass[^\n]*\n)", r"\1\\usepackage{amsmath}\n", source, count=1)
             if r"\usepackage{needspace}" not in source:
                 source = re.sub(r"(\\documentclass[^\n]*\n)", r"\1\\usepackage{needspace}\n", source, count=1)
-            source = source.replace(
-                r"\begin{document}",
-                "% Compatibility for templates that use \\text without amsmath\n"
-                r"\providecommand{\text}[1]{#1}"
-                "\n"
-                r"\begin{document}",
-                1,
-            )
-            # Ensure anti-orphan guards before sections
+            if r"\providecommand{\text}" not in source:
+                source = source.replace(
+                    r"\begin{document}",
+                    "% Compatibility for templates that use \\text without amsmath\n"
+                    r"\providecommand{\text}[1]{#1}"
+                    "\n"
+                    r"\begin{document}",
+                    1,
+                )
+            # Ensure anti-orphan guards before sections that are NOT already inside a minipage
+            def _guard_section(match: re.Match) -> str:
+                prefix = source[max(0, match.start() - 120) : match.start()]
+                if r"\begin{minipage}" in prefix:
+                    return match.group(0)
+                return r"\needspace{8\baselineskip}" + "\n" + match.group(0)
+
             source = re.sub(r"\\needspace\{[^{}]*\}\s*\\section", r"\\section", source)
-            source = re.sub(r"(\\section\*?\{)", r"\\needspace{6\\baselineskip}\n\1", source)
+            source = re.sub(r"\\section\*?\{", _guard_section, source)
             source = source.replace(r"\newline", r"\leavevmode\newline")
             compile_tex_path = (artifact_folder / "cv_tectonic.tex").resolve()
             tectonic_pdf_path = (artifact_folder / "cv_tectonic.pdf").resolve()
@@ -757,6 +797,25 @@ def compile_latex(artifact_folder: Path) -> Tuple[str, List[str], List[str]]:
                 check=False,
             )
             if result.returncode != 0:
+                if compiler == "tectonic" and compile_tex_path.exists():
+                    src_txt = compile_tex_path.read_text(encoding="utf-8")
+                    stripped_font = re.sub(
+                        r"\\usepackage(?:\[[^\]]*\])?\{(?:FiraSans|roboto|sourcesanspro|charter)\}\s*\n?",
+                        "",
+                        src_txt,
+                    )
+                    if stripped_font != src_txt:
+                        compile_tex_path.write_text(stripped_font, encoding="utf-8")
+                        retry_res = subprocess.run(
+                            command,
+                            cwd=artifact_folder,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if retry_res.returncode == 0:
+                            notes.append("Compiled with default Computer Modern font fallback.")
+                            break
                 detail = (result.stderr or result.stdout or "LaTeX compilation failed.").strip()[-1500:]
                 return "failed", notes, [f"LaTeX compilation failed: {detail}"]
 

@@ -51,6 +51,9 @@ class CvFitCreateRequest(BaseModel):
     fit_score: Optional[float] = None
     parsed_skills: list[str] = Field(default_factory=list)
     user_comments: Optional[str] = None
+    user_memories: list[str] = Field(default_factory=list)
+    cv_layout: str = Field(default="classic")
+    cv_font: str = Field(default="classic_cm")
 
 class CvFitFileDescriptor(BaseModel):
     kind: Literal["tex", "pdf"]
@@ -104,6 +107,9 @@ class CvFitDetailResponse(BaseModel):
     fit_score: Optional[float] = None
     parsed_skills: list[str] = Field(default_factory=list)
     user_comments: Optional[str] = None
+    user_memories: list[str] = Field(default_factory=list)
+    cv_layout: str = Field(default="classic")
+    cv_font: str = Field(default="classic_cm")
     compile_status: str
     base_cv_tex_sha256: str
     base_latex_content: Optional[str] = None

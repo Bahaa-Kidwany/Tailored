@@ -27,6 +27,7 @@ def init_db():
     import app.models.document  # noqa: F401
     import app.models.profile  # noqa: F401
     import app.models.pipeline  # noqa: F401
+    import app.models.email_connection  # noqa: F401
     SQLModel.metadata.create_all(engine)
 
     # Safe automated column migration for SQLite

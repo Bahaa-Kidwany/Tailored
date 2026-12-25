@@ -27,6 +27,7 @@ from app.ai.formatters.latex_template import (
     clean_target_job_title,
     clean_company_name,
     escape_latex,
+    resolve_verified_headline_title,
     build_tailored_profile_bio_body,
     generate_base_latex_from_profile,
     enforce_mandatory_section_plan,
@@ -34,6 +35,7 @@ from app.ai.formatters.latex_template import (
     enforce_mandatory_sections_in_latex,
     unwrap_paragraph_text_macros,
 )
+from app.ai.formatters.cv_style_layer import apply_cv_style_layer
 from app.ai.formatters.latex_engine import (
     _extract_balanced_macros,
     _clean_latex_inline,
@@ -266,13 +268,18 @@ class CvFitService:
                 persona = None
                 if profile:
                     persona = profile.get_persona(persona_id) if persona_id else profile.get_primary_persona()
+                verified_role = resolve_verified_headline_title(
+                    persona=persona,
+                    job_title=clean_role,
+                    base_cv_latex=base_cv_latex,
+                )
                 clean_bio_body = build_tailored_profile_bio_body(
                     persona=persona,
-                    clean_role=clean_role,
+                    clean_role=verified_role,
                     job_description=job_description,
                     priority_skills=priority_skills,
                 )
-                new_prof_inner = rf"\textbf{{{escape_latex(clean_role)}}} {escape_latex(clean_bio_body)}" + "\n"
+                new_prof_inner = rf"\textbf{{{escape_latex(verified_role)}}} {escape_latex(clean_bio_body)}" + "\n"
                 repaired = (
                     repaired[: prof_match.start()]
                     + prof_match.group(1)
@@ -449,6 +456,7 @@ class CvFitService:
                     job_title=payload.job_title,
                     priority_skills=payload.parsed_skills,
                     job_description=payload.job_description_text,
+                    user_memories=payload.user_memories,
                 )
             else:
                 raise ValueError("base_cv_latex is required when no profile exists in the database.")
@@ -586,8 +594,14 @@ class CvFitService:
         )
 
         tailoring_applied = latex_content_signature(generated_latex) != latex_content_signature(payload.base_cv_latex)
+        # Apply pure presentation/styling layer AFTER all agent edits & self-critique
+        styled_latex = apply_cv_style_layer(
+            generated_latex,
+            layout=payload.cv_layout,
+            font=payload.cv_font,
+        )
         generated_tex_path = artifact_folder / "cv.tex"
-        generated_tex_path.write_text(generated_latex, encoding="utf-8")
+        generated_tex_path.write_text(styled_latex, encoding="utf-8")
 
         # 6. Stage 4: Executive Review
         try:
