@@ -175,7 +175,7 @@ services:
       retries: 10
 
   minio:
-    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    image: coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: tailored-minio
     restart: unless-stopped
     profiles: ["infra"]
@@ -198,7 +198,7 @@ services:
       retries: 10
 
   minio-init:
-    image: minio/minio:RELEASE.2025-02-07T23-21-09Z
+    image: pgsty/mc:RELEASE.2026-12-16T00-00-00Z
     container_name: tailored-minio-init
     profiles: ["infra"]
     depends_on:
