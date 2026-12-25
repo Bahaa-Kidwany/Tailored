@@ -1,13 +1,9 @@
 FROM python:3.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+WORKDIR /app
 
-WORKDIR /workspace
+RUN pip install --no-cache-dir alembic "psycopg[binary]" sqlalchemy
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install "alembic>=1.13.0" "sqlalchemy>=2.0.30" "psycopg[binary]>=3.2.0"
+COPY . /app
 
-COPY infra/migrations /workspace/infra/migrations
-
-ENTRYPOINT ["python", "infra/migrations/run_migrations.py"]
+CMD ["python", "run_migrations.py"]
