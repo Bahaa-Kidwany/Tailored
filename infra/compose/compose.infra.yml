@@ -118,8 +118,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      POSTGRES_USER: ${POSTGRES_SUPERUSER:-tailored_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_SUPERPASS:-tailored_dev_superpass}
+      POSTGRES_SUPERUSER: ${POSTGRES_SUPERUSER:-tailored_admin}
+      POSTGRES_SUPERPASS: ${POSTGRES_SUPERPASS:-tailored_dev_superpass}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
     networks:

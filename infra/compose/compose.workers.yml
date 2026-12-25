@@ -31,7 +31,7 @@ services:
       - data_net
     mem_limit: 512m
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f python || exit 1"]
+      test: ["CMD-SHELL", "python -c \"import os; assert any(b'app.worker' in open(f'/proc/{p}/cmdline','rb').read() for p in os.listdir('/proc') if p.isdigit())\""]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -73,7 +73,7 @@ services:
       - data_net
     mem_limit: 768m
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f python || exit 1"]
+      test: ["CMD-SHELL", "python -c \"import os; assert any(b'app.worker' in open(f'/proc/{p}/cmdline','rb').read() for p in os.listdir('/proc') if p.isdigit())\""]
       interval: 15s
       timeout: 5s
       retries: 5
