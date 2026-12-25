@@ -1,10 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { AtelierFrenchCurveBackdrop } from '../brand/BrandElements';
 import { SAMPLE_PROFILE } from '../services/profileApi';
 import { AuthAPI, type PrivacyConsentsPayload } from '../services/authApi';
 import { AgentAPI, type BehavioralMemoryFact, type ProactiveSuggestion } from '../services/agentApi';
 import { ApiError, getAccessToken } from '../services/apiClient';
 import { TelemetrySDK } from '../services/telemetrySdk';
+import {
+  addLocalMemory,
+  deleteLocalMemory,
+  loadLocalMemories,
+  mergeServerAndLocalMemories,
+  updateLocalMemory,
+} from '../utils/userMemoryStore';
 
 export const AccountSettingsPage: React.FC = () => {
   const {
@@ -57,12 +65,19 @@ export const AccountSettingsPage: React.FC = () => {
   });
 
   // AI Behavioral Memory Inspector state
-  const [memoryFacts, setMemoryFacts] = useState<BehavioralMemoryFact[]>([]);
+  const [memoryFacts, setMemoryFacts] = useState<BehavioralMemoryFact[]>(() => loadLocalMemories());
   const [proactiveSuggestions, setProactiveSuggestions] = useState<ProactiveSuggestion[]>([]);
   const [memoryLoading, setMemoryLoading] = useState(false);
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [newMemoryCategory, setNewMemoryCategory] = useState('user_fact');
+  const [editingFactId, setEditingFactId] = useState<string | null>(null);
+  const [editingFactText, setEditingFactText] = useState('');
 
   const loadPrivacyAndMemory = async () => {
-    if (!getAccessToken()) return;
+    if (!getAccessToken()) {
+      setMemoryFacts(loadLocalMemories());
+      return;
+    }
     setMemoryLoading(true);
     try {
       const [priv, mem] = await Promise.all([
@@ -74,7 +89,7 @@ export const AccountSettingsPage: React.FC = () => {
         TelemetrySDK.setConsent(priv.analytics_micro_signals);
       }
       if (mem) {
-        setMemoryFacts(mem.memory_facts || []);
+        setMemoryFacts(mergeServerAndLocalMemories(mem.memory_facts || []));
         setProactiveSuggestions(mem.proactive_suggestions || []);
       }
     } finally {
@@ -161,12 +176,42 @@ export const AccountSettingsPage: React.FC = () => {
     }
   };
 
+  const handleAddFact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newMemoryText.trim();
+    if (clean.length < 3) return;
+    let created = addLocalMemory(clean, newMemoryCategory);
+    if (getAccessToken()) {
+      const srv = await AgentAPI.createMemoryFact({ fact_text: clean, category: newMemoryCategory }).catch(() => null);
+      if (srv) created = srv;
+    }
+    setMemoryFacts((prev) => [created, ...prev.filter((f) => f.id !== created.id)]);
+    setNewMemoryText('');
+    pushToast('Saved verified memory fact.', { variant: 'success' });
+  };
+
+  const handleSaveEditFact = async (factId: string) => {
+    const clean = editingFactText.trim();
+    if (clean.length < 3) return;
+    updateLocalMemory(factId, clean);
+    if (getAccessToken() && !factId.startsWith('mem_')) {
+      await AgentAPI.updateMemoryFact(factId, { fact_text: clean }).catch(() => {});
+    }
+    setMemoryFacts((prev) =>
+      prev.map((f) => (f.id === factId ? { ...f, fact_text: clean, last_reinforced_at: new Date().toISOString() } : f))
+    );
+    setEditingFactId(null);
+    setEditingFactText('');
+    pushToast('Updated memory fact.', { variant: 'success' });
+  };
+
   const handleDeleteFact = async (factId: string) => {
     setMemoryFacts((prev) => prev.filter((f) => f.id !== factId));
-    if (getAccessToken()) {
+    deleteLocalMemory(factId);
+    if (getAccessToken() && !factId.startsWith('mem_')) {
       await AgentAPI.deleteMemoryFact(factId).catch(() => {});
     }
-    pushToast('Removed behavioral memory fact.');
+    pushToast('Deleted memory fact.');
   };
 
   const handleClearMemory = async () => {
@@ -231,15 +276,24 @@ export const AccountSettingsPage: React.FC = () => {
   };
 
   return (
-    <div className="t-page-fluid">
-      <div style={{ marginBottom: 22 }}>
-        <span className="t-eyebrow">Account, Security & Ergonomics</span>
-        <h1 style={{ fontSize: 30, marginTop: 4 }}>Workspace & Security Settings</h1>
-      </div>
+    <div className="t-dash-shell">
+      <header className="t-dash-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <h1 style={{ fontSize: 21, lineHeight: 1.15, color: 'var(--paper)', margin: 0 }}>
+            Workspace &amp; Security Settings
+          </h1>
+          <span className="t-dash-kpi-pill" style={{ cursor: 'default' }}>
+            <span className="t-mono" style={{ fontSize: 11, color: 'var(--kraft)' }}>Account &amp; Privacy</span>
+          </span>
+        </div>
+      </header>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18, alignItems: 'start' }}>
+      <div className="t-atelier-stage">
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-container">
+          <div className="t-atelier-grid-2">
         {/* 1. Credentials & 2FA */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <span className="t-eyebrow">Identity & Access</span>
           <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 14 }}>Credentials & Two-Factor Auth</h2>
 
@@ -247,7 +301,7 @@ export const AccountSettingsPage: React.FC = () => {
             <label className="t-label" style={{ display: 'block', marginBottom: 5 }}>Account Email</label>
             <div style={{ display: 'flex', gap: 8 }}>
               <input className="t-input" value={emailDraft} onChange={(e) => setEmailDraft(e.target.value)} />
-              <button type="button" className="t-btn t-btn--ink t-btn--sm" onClick={() => updateAccountEmail(emailDraft)}>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => updateAccountEmail(emailDraft)}>
                 Update
               </button>
             </div>
@@ -263,7 +317,7 @@ export const AccountSettingsPage: React.FC = () => {
             <button
               type="button"
               disabled={twoFaBusy}
-              className={`t-btn t-btn--sm ${twoFactorEnabled ? 't-btn--outline' : 't-btn--primary'}`}
+              className={twoFactorEnabled ? 't-atelier-btn-tonal' : 't-atelier-btn-primary'}
               onClick={() => void handleOpen2faModal()}
             >
               {twoFaBusy ? 'Preparing…' : twoFactorEnabled ? 'Disable 2FA' : 'Enable 2FA'}
@@ -272,7 +326,7 @@ export const AccountSettingsPage: React.FC = () => {
         </section>
 
         {/* 2. Connected SSO with Sole-Login Guard */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <span className="t-eyebrow">Single Sign-On</span>
           <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 14 }}>Connected Providers</h2>
           <p style={{ fontSize: 13, color: 'var(--n500)', marginBottom: 12 }}>
@@ -300,7 +354,7 @@ export const AccountSettingsPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  className={`t-btn t-btn--sm ${on ? 't-btn--outline' : 't-btn--ink'}`}
+                  className={on ? 't-atelier-btn-tonal' : 't-atelier-btn-primary'}
                   onClick={() => handleToggleSso(prov)}
                 >
                   {on ? 'Disconnect' : 'Connect'}
@@ -311,7 +365,7 @@ export const AccountSettingsPage: React.FC = () => {
         </section>
 
         {/* 3. Workspace Ergonomics (EN/AR RTL, Density, Split-Pane Reset) */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <span className="t-eyebrow">Brand Direction & Ergonomics</span>
           <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 14 }}>Layout & Typography Preferences</h2>
 
@@ -320,14 +374,14 @@ export const AccountSettingsPage: React.FC = () => {
             <div style={{ display: 'flex', gap: 8 }}>
               <button
                 type="button"
-                className={`t-btn t-btn--sm ${dir === 'ltr' ? 't-btn--ink' : 't-btn--outline'}`}
+                className={dir === 'ltr' ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                 onClick={() => setDir('ltr')}
               >
                 English (LTR)
               </button>
               <button
                 type="button"
-                className={`t-btn t-btn--sm ${dir === 'rtl' ? 't-btn--ink' : 't-btn--outline'}`}
+                className={dir === 'rtl' ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                 onClick={() => setDir('rtl')}
               >
                 العربية (RTL Mirror)
@@ -383,14 +437,14 @@ export const AccountSettingsPage: React.FC = () => {
                 ))}
               </div>
             </div>
-            <button type="button" className="t-btn t-btn--outline t-btn--sm" onClick={resetAllPaneWidths}>
+            <button type="button" className="t-atelier-btn-tonal" onClick={resetAllPaneWidths}>
               Reset All Split-Pane Widths
             </button>
           </div>
         </section>
 
         {/* 4. Notification Rules & Active Sessions */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <span className="t-eyebrow">Alerts & Active Sessions</span>
           <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 14 }}>Match Cadence & Devices</h2>
 
@@ -443,7 +497,7 @@ export const AccountSettingsPage: React.FC = () => {
                 {s.current ? (
                   <span className="t-chip t-chip--strong">This Device</span>
                 ) : (
-                  <button type="button" className="t-btn t-btn--outline t-btn--sm" onClick={() => revokeSession(s.id)}>
+                  <button type="button" className="t-atelier-btn-tonal" onClick={() => revokeSession(s.id)}>
                     Revoke
                   </button>
                 )}
@@ -453,7 +507,7 @@ export const AccountSettingsPage: React.FC = () => {
         </section>
 
         {/* 5. Privacy & AI Telemetry Consents */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <span className="t-eyebrow">Privacy & Telemetry Governance</span>
           <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 12 }}>AI & Analytics Consents</h2>
           <p style={{ fontSize: 13, color: 'var(--n500)', marginBottom: 14 }}>
@@ -465,11 +519,6 @@ export const AccountSettingsPage: React.FC = () => {
               key: 'analytics_micro_signals' as const,
               title: 'Micro-Signal UX Telemetry',
               desc: 'Anonymous UI engagement metrics (scroll depth, card dwell time; zero PII).',
-            },
-            {
-              key: 'ai_passive_learning' as const,
-              title: 'Ambient AI Passive Learning',
-              desc: 'Allow Studio Coach to distill style & role drift memory facts in pgvector.',
             },
             {
               key: 'proactive_nudges' as const,
@@ -496,7 +545,7 @@ export const AccountSettingsPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  className={`t-btn t-btn--sm ${on ? 't-btn--ink' : 't-btn--outline'}`}
+                  className={on ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                   onClick={() => void handleConsentToggle(item.key)}
                 >
                   {on ? 'Enabled' : 'Disabled'}
@@ -504,10 +553,31 @@ export const AccountSettingsPage: React.FC = () => {
               </div>
             );
           })}
+
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 12,
+              padding: '10px 0',
+              borderTop: '1px solid var(--n300)',
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>Verified Career Memory (Always On)</div>
+              <div style={{ fontSize: 12, color: 'var(--n500)' }}>
+                Facts you share with the agent are always traced so CV Studio never fakes details. Cannot be disabled; edit or delete individual memories in the Inspector.
+              </div>
+            </div>
+            <span className="t-chip t-chip--strong" style={{ whiteSpace: 'nowrap' }}>
+              Always Active
+            </span>
+          </div>
         </section>
 
         {/* 6. AI Behavioral Memory Inspector */}
-        <section className="t-card" style={{ padding: 24 }}>
+        <section className="t-atelier-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10 }}>
             <div>
               <span className="t-eyebrow">Ambient Intelligence Inspector</span>
@@ -516,7 +586,7 @@ export const AccountSettingsPage: React.FC = () => {
             <div style={{ display: 'flex', gap: 8 }}>
               <button
                 type="button"
-                className="t-btn t-btn--outline t-btn--sm"
+                className="t-atelier-btn-tonal"
                 onClick={() => void loadPrivacyAndMemory()}
                 disabled={memoryLoading}
               >
@@ -524,7 +594,7 @@ export const AccountSettingsPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                className="t-btn t-btn--outline t-btn--sm"
+                className="t-atelier-btn-tonal"
                 disabled={memoryFacts.length === 0 && proactiveSuggestions.length === 0}
                 onClick={() => void handleClearMemory()}
               >
@@ -534,11 +604,38 @@ export const AccountSettingsPage: React.FC = () => {
           </div>
 
           <div className="t-label" style={{ marginBottom: 8 }}>
-            Learned Behavioral Facts ({memoryFacts.length})
+            Collected Career &amp; Behavioral Memories ({memoryFacts.length})
           </div>
+
+          <form onSubmit={(e) => void handleAddFact(e)} style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+            <select
+              className="t-select"
+              style={{ width: 150 }}
+              value={newMemoryCategory}
+              onChange={(e) => setNewMemoryCategory(e.target.value)}
+            >
+              <option value="user_fact">General Fact</option>
+              <option value="user_experience">Experience</option>
+              <option value="user_project">Project</option>
+              <option value="user_skill">Skill</option>
+              <option value="user_title">Job Title</option>
+              <option value="user_achievement">Achievement</option>
+            </select>
+            <input
+              className="t-input"
+              style={{ flex: 1, minWidth: 180 }}
+              placeholder="Add a verified career fact (e.g. Built RAG pipeline cutting latency by 40%)..."
+              value={newMemoryText}
+              onChange={(e) => setNewMemoryText(e.target.value)}
+            />
+            <button type="submit" className="t-atelier-btn-primary" disabled={newMemoryText.trim().length < 3}>
+              + Add Memory
+            </button>
+          </form>
+
           {memoryFacts.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--n500)', padding: '10px 0' }}>
-              No distilled behavioral memory facts stored yet.
+              No memories stored yet. Any new experience, project, skill, or title you share with the agent will appear here automatically.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
@@ -548,29 +645,78 @@ export const AccountSettingsPage: React.FC = () => {
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    alignItems: 'center',
+                    alignItems: 'flex-start',
                     gap: 10,
                     padding: '9px 11px',
                     border: '1px solid var(--n300)',
                     background: 'var(--chalk)',
                   }}
                 >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
                       <span className="t-chip">{fact.category}</span>
                       <span className="t-mono" style={{ fontSize: 11, color: 'var(--n500)' }}>
                         conf {Math.round(fact.confidence * 100)}%
                       </span>
+                      {fact.source_event_ids?.length > 0 && (
+                        <span className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)' }}>
+                          · src: {fact.source_event_ids[fact.source_event_ids.length - 1]}
+                        </span>
+                      )}
                     </div>
-                    <div style={{ fontSize: 13 }}>{fact.fact_text}</div>
+                    {editingFactId === fact.id ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <textarea
+                          className="t-textarea"
+                          rows={2}
+                          value={editingFactText}
+                          onChange={(e) => setEditingFactText(e.target.value)}
+                        />
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="t-atelier-btn-primary"
+                            onClick={() => void handleSaveEditFact(fact.id)}
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            className="t-atelier-btn-ghost"
+                            onClick={() => {
+                              setEditingFactId(null);
+                              setEditingFactText('');
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 13 }}>{fact.fact_text}</div>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="t-btn t-btn--outline t-btn--sm"
-                    onClick={() => void handleDeleteFact(fact.id)}
-                  >
-                    Forget
-                  </button>
+                  {editingFactId !== fact.id && (
+                    <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="t-atelier-btn-tonal"
+                        onClick={() => {
+                          setEditingFactId(fact.id);
+                          setEditingFactText(fact.fact_text);
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="t-atelier-btn-tonal"
+                        onClick={() => void handleDeleteFact(fact.id)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -604,14 +750,14 @@ export const AccountSettingsPage: React.FC = () => {
                     <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                       <button
                         type="button"
-                        className="t-btn t-btn--ink t-btn--sm"
+                        className="t-atelier-btn-primary"
                         onClick={() => void handleResolveSuggestion(s, 'clicked')}
                       >
                         Open
                       </button>
                       <button
                         type="button"
-                        className="t-btn t-btn--outline t-btn--sm"
+                        className="t-atelier-btn-tonal"
                         onClick={() => void handleResolveSuggestion(s, 'dismissed')}
                       >
                         Dismiss
@@ -627,18 +773,18 @@ export const AccountSettingsPage: React.FC = () => {
         </section>
 
         {/* 7. Data Ownership & Danger Zone (Full Span) */}
-        <section className="t-card" style={{ gridColumn: '1 / -1', padding: 24, borderColor: 'var(--alarm)' }}>
+        <section className="t-atelier-card" style={{ gridColumn: '1 / -1', border: '1.5px solid var(--alarm)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 16 }}>
             <div>
               <span className="t-eyebrow" style={{ color: 'var(--alarm)' }}>GDPR Ownership & Permanent Deletion</span>
               <h2 style={{ fontSize: 20, marginTop: 4 }}>Export or Delete Your Master Vault</h2>
               <p style={{ fontSize: 13.5, color: 'var(--n500)', marginTop: 4 }}>
-                Download your full JSON archive anytime. Account deletion erases your Master Profile, CVs, and credit history.
+                Download your full JSON archive anytime. Account deletion erases your Master Profile, CVs, and thread history.
               </p>
             </div>
 
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button type="button" className="t-btn t-btn--outline t-btn--sm" onClick={handleExportJson}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={handleExportJson}>
                 Export JSON Archive
               </button>
               <input
@@ -650,7 +796,8 @@ export const AccountSettingsPage: React.FC = () => {
               />
               <button
                 type="button"
-                className="t-btn t-btn--alarm t-btn--sm"
+                className="t-atelier-btn-ghost"
+                style={{ color: 'var(--alarm)' }}
                 disabled={deleteConfirm !== 'DELETE'}
                 onClick={async () => {
                   if (getAccessToken()) {
@@ -666,17 +813,18 @@ export const AccountSettingsPage: React.FC = () => {
           </div>
         </section>
       </div>
+        </div>
+      </div>
 
       {twoFaModalMode && (
         <div className="t-drawer-backdrop" onClick={() => setTwoFaModalMode(null)}>
           <div
-            className="t-card"
+            className="t-atelier-modal"
             style={{
               width: 'min(480px, 92vw)',
               margin: 'auto',
               padding: 26,
               zIndex: 60,
-              background: 'var(--paper)',
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -729,10 +877,10 @@ export const AccountSettingsPage: React.FC = () => {
                 />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="t-btn t-btn--outline t-btn--sm" onClick={() => setTwoFaModalMode(null)}>
+                <button type="button" className="t-atelier-btn-tonal" onClick={() => setTwoFaModalMode(null)}>
                   Cancel
                 </button>
-                <button type="submit" className="t-btn t-btn--primary t-btn--sm" disabled={twoFaBusy || !twoFaCodeInput.trim()}>
+                <button type="submit" className="t-atelier-btn-primary" disabled={twoFaBusy || !twoFaCodeInput.trim()}>
                   {twoFaBusy ? 'Verifying…' : twoFaModalMode === 'enable' ? 'Verify & Activate 2FA' : 'Confirm Disable'}
                 </button>
               </div>

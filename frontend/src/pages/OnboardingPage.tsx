@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { BrandLockup, LayplanPattern } from '../brand/BrandElements';
+import { AtelierFrenchCurveBackdrop, BrandLockup, LayplanPattern } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import {
   ProfileAPI,
@@ -38,14 +38,33 @@ export const OnboardingPage: React.FC = () => {
     saveProfile,
     navigateTo,
     pendingIntent,
+    fulfillPendingIntent,
     pushToast,
     creditBalance,
   } = useWorkspace();
 
   const [step, setStep] = useState<number>(1);
-  const [draft, setDraft] = useState<UserProfilePayload>(() =>
-    currentProfile?.profile ? JSON.parse(JSON.stringify(currentProfile.profile)) : cloneSample()
-  );
+  const [draft, setDraft] = useState<UserProfilePayload>(() => {
+    const base: UserProfilePayload = currentProfile?.profile
+      ? JSON.parse(JSON.stringify(currentProfile.profile))
+      : cloneSample();
+    if (pendingIntent?.type === 'cv_upload' && pendingIntent.parsedProfile) {
+      const partial = pendingIntent.parsedProfile;
+      return {
+        ...base,
+        ...partial,
+        personal_info: {
+          ...base.personal_info,
+          ...(partial.personal_info || {}),
+        },
+        career_personas:
+          partial.career_personas && partial.career_personas.length > 0
+            ? partial.career_personas
+            : base.career_personas,
+      };
+    }
+    return base;
+  });
   const [selectedTrack, setSelectedTrack] = useState<string>(QUICK_TRACKS[1]);
   const [parsedFastTrack, setParsedFastTrack] = useState<{
     fileName: string;
@@ -236,20 +255,9 @@ export const OnboardingPage: React.FC = () => {
   const projects = activePersona?.featured_projects || [];
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--chalk)', color: 'var(--ink)' }}>
+    <div className="t-dash-shell">
       {/* Quiet Brand Header */}
-      <header
-        style={{
-          height: 52,
-          background: 'var(--ink)',
-          color: 'var(--chalk)',
-          borderBottom: '1.5px solid var(--n700)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 28px',
-        }}
-      >
+      <header className="t-studio-bar">
         <button
           type="button"
           onClick={() => navigateTo('/')}
@@ -259,13 +267,13 @@ export const OnboardingPage: React.FC = () => {
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <span className="t-mono" style={{ fontSize: 11, color: 'var(--n300)' }}>
+          <span className="t-mono" style={{ fontSize: 11, color: 'var(--kraft)' }}>
             ONBOARDING · STEP {step} OF {STEPS.length}
           </span>
           <button
             type="button"
-            className="t-btn t-btn--chalk-outline t-btn--sm"
-            onClick={() => navigateTo('/dashboard')}
+            className="t-atelier-topbar-ghost"
+            onClick={() => (pendingIntent ? fulfillPendingIntent() : navigateTo('/dashboard'))}
           >
             Skip for Now
           </button>
@@ -296,7 +304,9 @@ export const OnboardingPage: React.FC = () => {
       )}
 
       {/* Single-Column Focus Stage */}
-      <main style={{ maxWidth: 680, margin: '0 auto', padding: '36px 20px 84px' }}>
+      <main className="t-atelier-stage">
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-container t-atelier-container--narrow">
         {/* Official Brand Book Square Stepper */}
         <div
           style={{
@@ -336,18 +346,18 @@ export const OnboardingPage: React.FC = () => {
                       fontFamily: 'var(--font-mono)',
                       fontSize: 13,
                       fontWeight: 600,
-                      border: `1.5px solid ${isActive ? 'var(--thread)' : isDone ? 'var(--ink)' : 'var(--n300)'}`,
-                      background: isActive ? 'var(--thread)' : isDone ? 'var(--ink)' : 'var(--paper)',
-                      color: isActive ? 'var(--ink)' : isDone ? 'var(--chalk)' : 'var(--n500)',
+                      border: `1.5px solid ${isActive ? 'var(--thread)' : isDone ? 'var(--kraft)' : 'rgba(229, 224, 218, 0.22)'}`,
+                      background: isActive ? 'var(--thread)' : isDone ? 'var(--ink-elevated)' : 'rgba(26, 20, 18, 0.6)',
+                      color: isActive ? 'var(--ink)' : isDone ? 'var(--kraft)' : 'var(--n300)',
                     }}
                   >
-                    {isDone ? <TailoredIcon name="check" size={14} color="var(--chalk)" /> : s.id}
+                    {isDone ? <TailoredIcon name="check" size={14} color="var(--kraft)" /> : s.id}
                   </div>
                   <div
                     style={{
                       flex: 1,
                       height: 1.5,
-                      background: isDone ? 'var(--ink)' : 'var(--n300)',
+                      background: isDone ? 'var(--kraft)' : 'rgba(229, 224, 218, 0.16)',
                     }}
                   />
                 </div>
@@ -356,7 +366,7 @@ export const OnboardingPage: React.FC = () => {
                   style={{
                     fontSize: 10,
                     letterSpacing: '0.06em',
-                    color: isActive ? 'var(--ink)' : 'var(--n500)',
+                    color: isActive ? 'var(--paper)' : 'var(--n300)',
                     fontWeight: isActive ? 600 : 400,
                   }}
                 >
@@ -369,7 +379,7 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 1: TRACK SELECTION & CV DROPZONE */}
         {step === 1 && (
-          <section className="t-card" style={{ padding: '28px 30px' }}>
+          <section className="t-atelier-card" style={{ padding: '28px 30px' }}>
             <span className="t-eyebrow">Step 01 · Blueprint Source</span>
             <h1 style={{ fontSize: 30, marginTop: 8, marginBottom: 8 }}>
               Set your target track &amp; master resume.
@@ -453,19 +463,19 @@ export const OnboardingPage: React.FC = () => {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14, justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="t-btn t-btn--subtle t-btn--sm" onClick={loadDemoData}>
+                <button type="button" className="t-atelier-btn-tonal" onClick={loadDemoData}>
                   Load Demo Profile
                 </button>
                 <button
                   type="button"
-                  className="t-btn t-btn--ghost t-btn--sm"
+                  className="t-atelier-btn-ghost"
                   onClick={() => setPasteMode((v) => !v)}
                 >
                   {pasteMode ? 'Close Paste Box' : 'Paste Raw Resume Text'}
                 </button>
               </div>
               <span className="t-mono" style={{ fontSize: 11, color: 'var(--n500)' }}>
-                {creditBalance} free credits reserved
+                {creditBalance} free threads reserved
               </span>
             </div>
 
@@ -481,7 +491,7 @@ export const OnboardingPage: React.FC = () => {
                 <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
                   <button
                     type="button"
-                    className="t-btn t-btn--ink t-btn--sm"
+                    className="t-atelier-btn-primary"
                     disabled={!rawCvPaste.trim() || parsing}
                     onClick={() => handleCvIngest(rawCvPaste, 'Pasted_Resume.txt')}
                   >
@@ -504,14 +514,14 @@ export const OnboardingPage: React.FC = () => {
                     {draft.personal_info.full_name} — {parsedFastTrack.counts}
                   </div>
                 </div>
-                <button type="button" className="t-btn t-btn--primary t-btn--sm" onClick={() => setStep(6)}>
+                <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(6)}>
                   Jump to Review &amp; Launch
                 </button>
               </div>
             )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 24, gap: 10 }}>
-              <button type="button" className="t-btn t-btn--ink" onClick={() => setStep(2)}>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(2)}>
                 Continue to Identity
                 <TailoredIcon name="chevronRight" size={14} color="var(--chalk)" />
               </button>
@@ -521,7 +531,7 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 2: IDENTITY & DUAL-SIM REGIONAL PHONES */}
         {step === 2 && (
-          <section className="t-card" style={{ padding: '28px 30px' }}>
+          <section className="t-atelier-card" style={{ padding: '28px 30px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, position: 'relative' }}>
               <div>
                 <span className="t-eyebrow">Step 02 · Contact &amp; Location</span>
@@ -529,7 +539,7 @@ export const OnboardingPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                className="t-btn t-btn--outline t-btn--sm"
+                className="t-atelier-btn-tonal"
                 onClick={() => setIsHeaderPreviewOpen((v) => !v)}
               >
                 <TailoredIcon name="eye" size={14} />
@@ -672,8 +682,8 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 26 }}>
-              <button type="button" className="t-btn t-btn--outline" onClick={() => setStep(1)}>Back</button>
-              <button type="button" className="t-btn t-btn--ink" onClick={() => setStep(3)}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setStep(1)}>Back</button>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(3)}>
                 Continue to Personas
                 <TailoredIcon name="chevronRight" size={14} color="var(--chalk)" />
               </button>
@@ -683,7 +693,7 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 3: CAREER PERSONAS */}
         {step === 3 && (
-          <section className="t-card" style={{ padding: '28px 30px' }}>
+          <section className="t-atelier-card" style={{ padding: '28px 30px' }}>
             <span className="t-eyebrow">Step 03 · Role Perspectives</span>
             <h2 style={{ fontSize: 26, marginTop: 6, marginBottom: 6 }}>Career Personas</h2>
             <p style={{ color: 'var(--n500)', fontSize: 14, marginBottom: 18 }}>
@@ -754,8 +764,8 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 26 }}>
-              <button type="button" className="t-btn t-btn--outline" onClick={() => setStep(2)}>Back</button>
-              <button type="button" className="t-btn t-btn--ink" onClick={() => setStep(4)}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setStep(2)}>Back</button>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(4)}>
                 Continue to Experience
                 <TailoredIcon name="chevronRight" size={14} color="var(--chalk)" />
               </button>
@@ -765,13 +775,13 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 4: WORK EXPERIENCE HIGHLIGHTS */}
         {step === 4 && (
-          <section className="t-card" style={{ padding: '28px 30px' }}>
+          <section className="t-atelier-card" style={{ padding: '28px 30px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
                 <span className="t-eyebrow">Step 04 · Verified Work Ledger ({activePersona?.target_title})</span>
                 <h2 style={{ fontSize: 26, marginTop: 6 }}>Work Experience Highlights</h2>
               </div>
-              <button type="button" className="t-btn t-btn--outline t-btn--sm" onClick={addExperience}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={addExperience}>
                 <TailoredIcon name="plus" size={13} />
                 Add Role
               </button>
@@ -861,8 +871,8 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 26 }}>
-              <button type="button" className="t-btn t-btn--outline" onClick={() => setStep(3)}>Back</button>
-              <button type="button" className="t-btn t-btn--ink" onClick={() => setStep(5)}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setStep(3)}>Back</button>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(5)}>
                 Continue to Projects &amp; Edu
                 <TailoredIcon name="chevronRight" size={14} color="var(--chalk)" />
               </button>
@@ -872,13 +882,13 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 5: PROJECTS, EDUCATION & LANGUAGES */}
         {step === 5 && (
-          <section className="t-card" style={{ padding: '28px 30px' }}>
+          <section className="t-atelier-card" style={{ padding: '28px 30px' }}>
             <span className="t-eyebrow">Step 05 · Evidence &amp; Credentials</span>
             <h2 style={{ fontSize: 26, marginTop: 6, marginBottom: 16 }}>Projects, Education &amp; Languages</h2>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <span className="t-label">Featured Projects</span>
-              <button type="button" className="t-btn t-btn--subtle t-btn--sm" onClick={addProject}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={addProject}>
                 + Add Project
               </button>
             </div>
@@ -980,8 +990,8 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 26 }}>
-              <button type="button" className="t-btn t-btn--outline" onClick={() => setStep(4)}>Back</button>
-              <button type="button" className="t-btn t-btn--ink" onClick={() => setStep(6)}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setStep(4)}>Back</button>
+              <button type="button" className="t-atelier-btn-primary" onClick={() => setStep(6)}>
                 Final Review
                 <TailoredIcon name="chevronRight" size={14} color="var(--chalk)" />
               </button>
@@ -991,7 +1001,7 @@ export const OnboardingPage: React.FC = () => {
 
         {/* STEP 6: REVIEW & LAUNCH */}
         {step === 6 && (
-          <section className="t-card" style={{ padding: '30px' }}>
+          <section className="t-atelier-card" style={{ padding: '30px' }}>
             <span className="t-eyebrow">Step 06 · Ready to Stitch</span>
             <h2 style={{ fontSize: 28, marginTop: 6, marginBottom: 8 }}>
               Master Profile Review
@@ -1001,19 +1011,19 @@ export const OnboardingPage: React.FC = () => {
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, marginBottom: 18 }}>
-              <div className="t-card--flat" style={{ padding: 14, background: 'var(--chalk)' }}>
+              <div className="t-vault-subcard">
                 <div className="t-label">Personas</div>
                 <div style={{ fontFamily: 'var(--font-voice)', fontSize: 28, fontWeight: 600 }}>
                   {draft.career_personas.length}
                 </div>
               </div>
-              <div className="t-card--flat" style={{ padding: 14, background: 'var(--chalk)' }}>
+              <div className="t-vault-subcard">
                 <div className="t-label">Experience Roles</div>
                 <div style={{ fontFamily: 'var(--font-voice)', fontSize: 28, fontWeight: 600 }}>
                   {experiences.length}
                 </div>
               </div>
-              <div className="t-card--flat" style={{ padding: 14, background: 'var(--chalk)' }}>
+              <div className="t-vault-subcard">
                 <div className="t-label">Projects</div>
                 <div style={{ fontFamily: 'var(--font-voice)', fontSize: 28, fontWeight: 600 }}>
                   {projects.length}
@@ -1032,12 +1042,12 @@ export const OnboardingPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <button type="button" className="t-btn t-btn--outline" onClick={() => setStep(5)}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setStep(5)}>
                 Back
               </button>
               <button
                 type="button"
-                className="t-btn t-btn--primary t-btn--lg"
+                className="t-atelier-btn-primary" style={{ padding: '10px 18px', fontSize: 14 }}
                 disabled={saving}
                 onClick={handleFinish}
               >
@@ -1046,6 +1056,7 @@ export const OnboardingPage: React.FC = () => {
             </div>
           </section>
         )}
+        </div>
       </main>
     </div>
   );

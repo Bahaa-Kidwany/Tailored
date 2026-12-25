@@ -953,6 +953,18 @@
   animation: atelierPopoverIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.t-atelier-modal {
+  background: white;
+  color: var(--ink);
+  border: none;
+  border-radius: 4px 20px 4px 4px;
+  box-shadow: 0 28px 64px -16px rgba(0, 0, 0, 0.56), 0 6px 18px rgba(0, 0, 0, 0.16);
+  animation: atelierPopoverIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+
 .t-atelier-popover-label {
   font-family: var(--font-ui);
   font-size: 11.5px;
@@ -2873,6 +2885,211 @@
   box-shadow: 0 12px 28px -10px rgba(26, 20, 18, 0.16);
 }
 
+/* Exact cv(1)(1).tex Computer Modern / LaTeX Paper Layout */
+.t-cv-latex-sheet {
+  font-family: 'CMU Serif', 'Latin Modern Roman', 'Computer Modern', 'STIX Two Text', Georgia, 'Times New Roman', serif;
+  color: #000000;
+  background: #ffffff;
+}
+
+.t-cv-latex-header {
+  text-align: center;
+  margin-bottom: 10px;
+}
+
+.t-cv-latex-name {
+  font-size: 21px;
+  font-weight: 400;
+  line-height: 1.2;
+  color: #000000;
+  margin-bottom: 6px;
+}
+
+.t-cv-latex-location {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: #000000;
+  margin-bottom: 6px;
+}
+
+.t-cv-latex-contact-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 10.8px;
+  line-height: 1.35;
+  color: #000000;
+}
+
+.t-cv-latex-contact-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #000000;
+  text-decoration: none;
+}
+
+.t-cv-latex-contact-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  color: #000000;
+}
+
+.t-cv-latex-section {
+  margin-bottom: 11px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.t-cv-latex-section-title {
+  font-variant: small-caps;
+  font-weight: 700;
+  font-size: 13.5px;
+  letter-spacing: 0.02em;
+  border-bottom: 0.9px solid #000000;
+  padding-bottom: 2px;
+  margin-bottom: 7px;
+  color: #000000;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.t-cv-latex-profile-body {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.42;
+  text-align: justify;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  max-width: 100%;
+  color: #000000;
+}
+
+.t-cv-latex-entry {
+  margin-bottom: 8px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.t-cv-latex-subheading-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.t-cv-latex-bullet {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 11.1px;
+  line-height: 1.4;
+  text-align: justify;
+  padding: 1.5px 0 1.5px 12px;
+  color: #000000;
+}
+
+.t-cv-latex-subbullet {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 10.8px;
+  font-weight: 700;
+  line-height: 1.38;
+  padding: 1.5px 0 2px 26px;
+  color: #000000;
+}
+
+/* Pure Presentation Font Modifiers (preserve wrapping, icons, and anti-split rules) */
+.t-cv-font--classic_cm {
+  font-family: 'CMU Serif', 'Latin Modern Roman', 'Computer Modern', 'STIX Two Text', Georgia, 'Times New Roman', serif;
+}
+
+.t-cv-font--charter {
+  font-family: 'Bitstream Charter', 'Charter', Georgia, Cambria, serif;
+}
+
+.t-cv-font--fira_sans {
+  font-family: 'Fira Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.t-cv-font--roboto {
+  font-family: 'Roboto', 'Helvetica Neue', Arial, sans-serif;
+}
+
+.t-cv-font--source_sans {
+  font-family: 'Source Sans 3', 'Source Sans Pro', 'Segoe UI', sans-serif;
+}
+
+/* Pure Presentation Layout Modifiers */
+.t-cv-layout--modern_left .t-cv-latex-header {
+  text-align: left;
+  border-bottom: 1.5px solid #1F3A5F;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+}
+
+.t-cv-layout--modern_left .t-cv-latex-contact-bar {
+  justify-content: flex-start;
+}
+
+.t-cv-layout--modern_left .t-cv-latex-section {
+  margin-bottom: 13px;
+}
+
+.t-cv-layout--modern_left .t-cv-latex-section-title {
+  font-variant: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 12.2px;
+  color: #1F3A5F;
+  border-bottom: 1.2px solid #1F3A5F;
+}
+
+.t-cv-layout--executive .t-cv-latex-header {
+  text-align: center;
+  border-bottom: 1.2px solid #111111;
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+}
+
+.t-cv-layout--executive .t-cv-latex-section {
+  margin-bottom: 14px;
+}
+
+.t-cv-layout--executive .t-cv-latex-section-title {
+  font-size: 14.2px;
+  border-bottom: 1.4px solid #111111;
+}
+
+.t-cv-layout--minimal_clean .t-cv-latex-header {
+  text-align: left;
+  margin-bottom: 11px;
+}
+
+.t-cv-layout--minimal_clean .t-cv-latex-contact-bar {
+  justify-content: flex-start;
+}
+
+.t-cv-layout--minimal_clean .t-cv-latex-section {
+  margin-bottom: 12px;
+}
+
+.t-cv-layout--minimal_clean .t-cv-latex-section-title {
+  font-variant: normal;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  border-bottom: 0.75px solid #888888;
+}
+
+.t-cv-latex-bullet {
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  max-width: 100%;
+}
+
 .t-outreach-field-row--warn {
   border-bottom-color: var(--thread);
   background: rgba(233, 69, 63, 0.08);
@@ -3101,8 +3318,8 @@
   background: white;
   color: var(--ink);
   border: none;
-  border-radius: 4px 18px 4px 4px;
-  padding: 10px;
+  border-radius: 4px 20px 4px 4px;
+  padding: 12px;
   box-shadow: 0 24px 52px -12px rgba(26, 20, 18, 0.34), 0 4px 14px rgba(26, 20, 18, 0.1);
   z-index: 40;
   animation: atelierMenuUpIn 0.15s ease;
@@ -3633,4 +3850,301 @@
 .t-cl-role-dropdown--light .t-cl-role-dropdown-btn--open {
   background: white;
   border-color: var(--dye);
+}
+
+/* Master Profile Vault — Dark Atelier v2 */
+.t-vault-grid {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr) 330px;
+  gap: 18px;
+  align-items: start;
+}
+
+.t-vault-nav {
+  background: var(--ink-elevated);
+  border: 1px solid rgba(229, 224, 218, 0.08);
+  border-radius: 6px 20px 6px 6px;
+  padding: 16px 12px;
+  position: sticky;
+  top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-shadow: 0 22px 48px -16px rgba(0, 0, 0, 0.45);
+}
+
+.t-vault-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.t-vault-nav-heading {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--kraft);
+  margin-bottom: 6px;
+  padding: 0 10px;
+}
+
+.t-vault-nav-divider {
+  border-top: 1px solid rgba(229, 224, 218, 0.1);
+  padding-top: 14px;
+}
+
+.t-vault-nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 4px 12px 4px 12px;
+  background: transparent;
+  color: var(--chalk);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.t-vault-nav-item:hover {
+  background: rgba(246, 244, 240, 0.08);
+  color: var(--paper);
+}
+
+.t-vault-nav-item--active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.t-vault-nav-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px 8px 4px 8px;
+  background: rgba(246, 244, 240, 0.1);
+  color: var(--kraft);
+}
+
+.t-vault-nav-item--active .t-vault-nav-count {
+  background: var(--chalk);
+  color: var(--ink);
+}
+
+.t-vault-panel {
+  background: var(--paper);
+  color: var(--ink);
+  border: none;
+  border-radius: 6px 26px 6px 6px;
+  padding: 24px 26px;
+  box-shadow: 0 28px 60px -16px rgba(0, 0, 0, 0.56);
+  animation: atelierSheetIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[dir='rtl'] .t-vault-panel {
+  border-radius: 26px 6px 6px 6px;
+}
+
+.t-vault-aside {
+  padding: 20px 22px;
+  position: sticky;
+  top: 18px;
+}
+
+.t-vault-subcard {
+  background: white;
+  border: 1px solid rgba(26, 20, 18, 0.09);
+  border-radius: 6px 16px 6px 16px;
+  padding: 14px 16px;
+  box-shadow: 0 6px 18px -10px rgba(26, 20, 18, 0.1);
+}
+
+.t-vault-stat {
+  background: white;
+  border: 1px solid rgba(26, 20, 18, 0.09);
+  border-radius: 6px 14px 6px 14px;
+  padding: 10px 12px;
+}
+
+.t-vault-panel .t-input,
+.t-vault-panel .t-textarea,
+.t-vault-panel .t-select {
+  background: white;
+  border: 1px solid rgba(26, 20, 18, 0.15);
+  border-radius: 4px 10px 4px 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.t-vault-panel .t-input:focus,
+.t-vault-panel .t-textarea:focus,
+.t-vault-panel .t-select:focus {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px rgba(26, 20, 18, 0.08);
+}
+
+.t-vault-savebar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink-elevated);
+  color: var(--chalk);
+  border: 1px solid rgba(233, 69, 63, 0.55);
+  border-radius: 6px 16px 6px 16px;
+  padding: 10px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 55;
+  box-shadow: 0 20px 48px -12px rgba(0, 0, 0, 0.65);
+}
+
+@media (max-width: 1180px) {
+  .t-vault-grid {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .t-vault-aside {
+    grid-column: 1 / -1;
+    position: static;
+  }
+}
+
+@media (max-width: 820px) {
+  .t-vault-grid {
+    grid-template-columns: 1fr;
+  }
+  .t-vault-nav {
+    position: static;
+  }
+}
+
+/* Shared Atelier v2 Page Primitives */
+.t-atelier-stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 20px 48px;
+  background: var(--ink);
+  overflow-x: hidden;
+}
+
+.t-atelier-container {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 1240px;
+}
+
+.t-atelier-container--mid {
+  max-width: 980px;
+}
+
+.t-atelier-container--narrow {
+  max-width: 700px;
+}
+
+.t-atelier-card {
+  background: var(--paper);
+  color: var(--ink);
+  border: none;
+  border-radius: 6px 26px 6px 6px;
+  padding: 24px 26px;
+  box-shadow: 0 28px 60px -16px rgba(0, 0, 0, 0.56);
+  animation: atelierSheetIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[dir='rtl'] .t-atelier-card {
+  border-radius: 26px 6px 6px 6px;
+}
+
+.t-atelier-card--dark {
+  background: var(--ink-elevated);
+  color: var(--chalk);
+  border: 1px solid rgba(229, 224, 218, 0.1);
+  border-radius: 6px 26px 6px 6px;
+  padding: 24px 28px;
+  box-shadow: 0 28px 60px -16px rgba(0, 0, 0, 0.56);
+}
+
+.t-atelier-card .t-input,
+.t-atelier-card .t-textarea,
+.t-atelier-card .t-select {
+  background: white;
+  border: 1px solid rgba(26, 20, 18, 0.15);
+  border-radius: 4px 10px 4px 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.t-atelier-card .t-input:focus,
+.t-atelier-card .t-textarea:focus,
+.t-atelier-card .t-select:focus {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px rgba(26, 20, 18, 0.08);
+}
+
+.t-atelier-split-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--ink);
+  padding: 8px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.t-atelier-pane {
+  position: relative;
+  z-index: 1;
+  background: var(--paper);
+  color: var(--ink);
+  border-radius: 6px 22px 6px 6px;
+  height: 100%;
+  overflow-y: auto;
+  box-shadow: 0 24px 54px -16px rgba(0, 0, 0, 0.5);
+}
+
+.t-atelier-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.t-atelier-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1080px) {
+  .t-atelier-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 960px) {
+  .t-atelier-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .t-atelier-grid-4 {
+    grid-template-columns: 1fr;
+  }
 }

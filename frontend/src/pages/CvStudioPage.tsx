@@ -19,16 +19,33 @@ import { evaluateAllPersonas } from '../utils/fitEngine';
 import { parseCoverLetterDropInput } from '../utils/coverLetterTargetParser';
 import { parseLatexCvClient } from '../utils/latexCvParser';
 import {
+  appendCustomSectionToLatex,
   buildCanonicalCvLatex,
   computeLatexLineDiff,
   parseLatexToCv,
   type ParsedLatexCv,
 } from '../utils/latexLiveSync';
 import {
+  CV_FONT_OPTIONS,
+  CV_LAYOUT_OPTIONS,
+  applyCvStyleLayerClient,
+  loadCvStyleConfig,
+  saveCvStyleConfig,
+  type CvStyleConfig,
+} from '../utils/cvStyleLayer';
+import {
+  FaEnvelopeIcon,
+  FaGithubIcon,
+  FaLinkIcon,
+  FaLinkedinIcon,
+  FaPhoneIcon,
+} from '../components/studio/CvLatexIcons';
+import {
   CvFitAPI,
   cleanCompanyName,
   cleanTargetJobTitle,
   stripLeadingRoleFromBioClient,
+  unwrapParagraphTextMacrosClient,
   type CvFitDetail,
 } from '../services/cvFitApi';
 import type { JobItem } from '../services/jobsApi';
@@ -107,7 +124,8 @@ function buildImportedTexCvDetail(params: {
 }): CvFitDetail {
   const now = new Date().toISOString();
   const stamp = Date.now();
-  const parsedClient = parseLatexCvClient(params.texContent);
+  const safeTex = unwrapParagraphTextMacrosClient(params.texContent);
+  const parsedClient = parseLatexCvClient(safeTex);
   const titleLabel = cleanFileBaseTitle(params.fileName, 'Imported LaTeX CV');
   const firstPersona = parsedClient.profile.career_personas?.[0];
   const skills =
@@ -127,8 +145,8 @@ function buildImportedTexCvDetail(params: {
     parsed_skills: skills,
     compile_status: 'ok',
     base_cv_tex_sha256: `tex-${stamp}`,
-    base_latex_content: params.texContent,
-    tailored_latex_content: params.texContent,
+    base_latex_content: safeTex,
+    tailored_latex_content: safeTex,
     bullet_diffs: [],
     notes: [`Imported ${params.fileName} directly into live LaTeX split editor (0 cr).`],
     errors: [],
@@ -346,6 +364,7 @@ export const CvStudioPage: React.FC = () => {
     setCoachPageBridge,
     setSelectedCvForJob,
     isJobUnlocked,
+    navigateTo,
     pushToast,
   } = useWorkspace();
 
@@ -370,11 +389,23 @@ export const CvStudioPage: React.FC = () => {
   const [jobMenuOpen, setJobMenuOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [addSectionOpen, setAddSectionOpen] = useState(false);
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [newSectionSubtitle, setNewSectionSubtitle] = useState('');
+  const [newSectionDate, setNewSectionDate] = useState('');
+  const [newSectionBullets, setNewSectionBullets] = useState('');
   const [quickJdPaste, setQuickJdPaste] = useState('');
 
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [paperDensity, setPaperDensity] = useState<'cozy' | 'compact'>('cozy');
-  const [tailorIntensity, setTailorIntensity] = useState<'Surgical' | 'Metrics+' | 'Executive'>('Surgical');
+  const [cvStyle, setCvStyle] = useState<CvStyleConfig>(() => loadCvStyleConfig());
+  const updateCvStyle = (patch: Partial<CvStyleConfig>) => {
+    setCvStyle((prev) => {
+      const next = { ...prev, ...patch };
+      saveCvStyleConfig(next);
+      return next;
+    });
+  };
 
   const phoneDisplay =
     activeRegionalPhone === '+20'
@@ -521,6 +552,8 @@ export const CvStudioPage: React.FC = () => {
         setJobMenuOpen(false);
         setCustomizeOpen(false);
         setExportOpen(false);
+        setAddSectionOpen(false);
+        setBlankPersonaMenuOpen(false);
         setActivePreview(null);
         setEditingAnchor(null);
         return;
@@ -1118,33 +1151,51 @@ export const CvStudioPage: React.FC = () => {
   const renderCvPaperSheet = (opts: { interactive: boolean; data: ParsedLatexCv; compactPreview?: boolean }) => {
     const { interactive, data, compactPreview } = opts;
     const displayedSummary = interactive ? summaryText : data.summary;
+    const contacts = data.contacts || [];
+    const renderIcon = (kind: string) => {
+      if (kind === 'phone') return <FaPhoneIcon />;
+      if (kind === 'email') return <FaEnvelopeIcon />;
+      if (kind === 'linkedin') return <FaLinkedinIcon />;
+      if (kind === 'github') return <FaGithubIcon />;
+      if (kind === 'link') return <FaLinkIcon />;
+      return null;
+    };
 
     return (
       <div
-        className={`t-atelier-sheet ${compactPreview ? 't-tex-preview-sheet' : ''}`}
+        className={`t-atelier-sheet t-cv-latex-sheet t-cv-layout--${cvStyle.layout} t-cv-font--${cvStyle.font} ${compactPreview ? 't-tex-preview-sheet' : ''}`}
         style={{
           transform: `scale(${zoomPct / 100})`,
           padding: paperDensity === 'compact' || compactPreview ? '20px 28px' : '26px 34px',
         }}
       >
-        {/* ATS Contact Header */}
-        <div style={{ textAlign: 'center', borderBottom: '1.5px solid var(--ink)', paddingBottom: 10, marginBottom: 12 }}>
-          <div style={{ fontFamily: 'var(--font-voice)', fontSize: 24, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
-            {data.fullName}
-          </div>
-          <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n700)', marginTop: 3 }}>
-            {data.headlineLine}
-          </div>
-          <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)', marginTop: 2 }}>
-            {data.contactLine}
-          </div>
+        {/* Centered Header matching cv(1)(1).tex */}
+        <div className="t-cv-latex-header">
+          <div className="t-cv-latex-name">{data.fullName}</div>
+          {data.headlineLine && <div className="t-cv-latex-location">{data.headlineLine}</div>}
+          {contacts.length > 0 ? (
+            <div className="t-cv-latex-contact-bar">
+              {contacts.map((c, idx) => (
+                <span key={`${c.kind}_${idx}`} className="t-cv-latex-contact-item">
+                  {renderIcon(c.kind)}
+                  {c.href ? (
+                    <a href={c.href} target="_blank" rel="noreferrer" className="t-cv-latex-contact-link">
+                      {c.label}
+                    </a>
+                  ) : (
+                    <span>{c.label}</span>
+                  )}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="t-cv-latex-contact-bar">{data.contactLine}</div>
+          )}
         </div>
 
-        {/* Summary Section */}
-        <div style={{ marginBottom: 12 }}>
-          <div className="t-mono" style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', borderBottom: '1px solid var(--n300)', paddingBottom: 2, marginBottom: 6 }}>
-            PROFESSIONAL SUMMARY
-          </div>
+        {/* Profile Section */}
+        <div className="t-cv-latex-section">
+          <div className="t-cv-latex-section-title">Profile</div>
           {interactive ? (
             <div
               ref={(el) => {
@@ -1159,7 +1210,7 @@ export const CvStudioPage: React.FC = () => {
                   className="t-microbar-btn"
                   onClick={() => {
                     setIsAgentDrawerOpen(true);
-                    setFocusedAnchor({ id: 'summary', label: 'Professional Summary' });
+                    setFocusedAnchor({ id: 'summary', label: 'Profile Summary' });
                   }}
                 >
                   Ask AI
@@ -1190,23 +1241,24 @@ export const CvStudioPage: React.FC = () => {
               {editingAnchor === 'summary' ? (
                 <div>
                   <textarea
-                    className="t-textarea"
+                    className="t-atelier-inline-input"
                     rows={3}
                     value={editBuffer}
                     onChange={(e) => setEditBuffer(e.target.value)}
                   />
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
-                    <button type="button" className="t-btn t-btn--ghost t-btn--sm" onClick={() => setEditingAnchor(null)}>
+                    <button type="button" className="t-atelier-btn-tonal" onClick={() => setEditingAnchor(null)}>
                       Cancel
                     </button>
-                    <button type="button" className="t-btn t-btn--ink t-btn--sm" onClick={commitInlineEdit}>
+                    <button type="button" className="t-atelier-btn-primary" onClick={commitInlineEdit}>
                       Save
                     </button>
                   </div>
                 </div>
               ) : (
                 <p
-                  style={{ margin: 0, fontSize: 13, lineHeight: 1.46, cursor: 'text' }}
+                  className="t-cv-latex-profile-body"
+                  style={{ cursor: 'text' }}
                   onClick={() => {
                     setEditingAnchor('summary');
                     setEditBuffer(summaryText);
@@ -1217,31 +1269,18 @@ export const CvStudioPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.46 }}>{displayedSummary}</p>
+            <p className="t-cv-latex-profile-body">{displayedSummary}</p>
+          )}
+          {data.coreCompetencies && (
+            <div style={{ marginTop: 6, fontSize: 11.2, lineHeight: 1.4 }}>
+              <strong>Core Competencies:</strong> {data.coreCompetencies}
+            </div>
           )}
         </div>
 
-        {/* Technical Skills Matrix */}
-        {data.skillRows.length > 0 && (
-          <div style={{ marginBottom: 12 }}>
-            <div className="t-mono" style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', borderBottom: '1px solid var(--n300)', paddingBottom: 2, marginBottom: 6 }}>
-              CORE TECHNICAL COMPETENCIES
-            </div>
-            <div style={{ fontSize: 12.2, lineHeight: 1.48, color: 'var(--n700)', display: 'flex', flexDirection: 'column', gap: 2 }}>
-              {data.skillRows.map((row, idx) => (
-                <div key={idx}>
-                  <strong>{row.label}:</strong> {row.value}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Work Experience */}
-        <div style={{ marginBottom: 12 }}>
-          <div className="t-mono" style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', borderBottom: '1px solid var(--n300)', paddingBottom: 2, marginBottom: 6 }}>
-            WORK EXPERIENCE
-          </div>
+        {/* Professional Experience */}
+        <div className="t-cv-latex-section">
+          <div className="t-cv-latex-section-title">Professional Experience</div>
 
           {interactive
             ? exps.map((exp, expIdx) => {
@@ -1253,17 +1292,31 @@ export const CvStudioPage: React.FC = () => {
                     : [];
               const extraStatic =
                 exps.length === 1 ? exp.achievements.slice(bullets.length) : exp.achievements.slice(1);
+              const parsedExp = data.experiences[expIdx];
 
               return (
-                <div key={expIdx} style={{ marginBottom: 8 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 3 }}>
-                    <div style={{ fontWeight: 700, fontSize: 13 }}>
-                      {exp.role} — {exp.company}
+                <div key={expIdx} className="t-cv-latex-entry">
+                  <div className="t-cv-latex-subheading-row">
+                    <div style={{ fontWeight: 700, fontSize: 11.6 }}>
+                      {exp.role}, {exp.company}
                     </div>
-                    <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)' }}>
-                      {exp.start_date} – {exp.end_date} · {exp.location || 'Egypt'}
+                    <div style={{ fontWeight: 700, fontSize: 11.1, whiteSpace: 'nowrap' }}>
+                      {exp.start_date} – {exp.end_date}
                     </div>
                   </div>
+                  {exp.location && (
+                    <div style={{ fontStyle: 'italic', fontSize: 10.8, marginBottom: 3 }}>{exp.location}</div>
+                  )}
+                  {parsedExp?.roleIntro && (
+                    <p className="t-cv-latex-profile-body" style={{ marginTop: 3, marginBottom: 4 }}>
+                      {parsedExp.roleIntro}
+                    </p>
+                  )}
+                  {!/instructor/i.test(exp.role) && (
+                    <div style={{ fontWeight: 700, fontSize: 11.2, marginTop: 2, marginBottom: 2 }}>
+                      Key achievements:
+                    </div>
+                  )}
 
                   {roleBulletIndices.map((bIdx) => {
                     const anchorId = `bullet-${bIdx}`;
@@ -1310,29 +1363,30 @@ export const CvStudioPage: React.FC = () => {
                         {editingAnchor === anchorId ? (
                           <div>
                             <textarea
-                              className="t-textarea"
+                              className="t-atelier-inline-input"
                               rows={2}
                               value={editBuffer}
                               onChange={(e) => setEditBuffer(e.target.value)}
                             />
                             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
-                              <button type="button" className="t-btn t-btn--ghost t-btn--sm" onClick={() => setEditingAnchor(null)}>
+                              <button type="button" className="t-atelier-btn-tonal" onClick={() => setEditingAnchor(null)}>
                                 Cancel
                               </button>
-                              <button type="button" className="t-btn t-btn--ink t-btn--sm" onClick={commitInlineEdit}>
+                              <button type="button" className="t-atelier-btn-primary" onClick={commitInlineEdit}>
                                 Save
                               </button>
                             </div>
                           </div>
                         ) : (
                           <div
-                            style={{ display: 'flex', gap: 8, fontSize: 12.6, lineHeight: 1.44, cursor: 'text' }}
+                            className="t-cv-latex-bullet"
+                            style={{ cursor: 'text' }}
                             onClick={() => {
                               setEditingAnchor(anchorId);
                               setEditBuffer(bText);
                             }}
                           >
-                            <span style={{ color: 'var(--thread)', fontWeight: 700 }}>•</span>
+                            <span style={{ fontWeight: 700 }}>•</span>
                             <span>{bText}</span>
                           </div>
                         )}
@@ -1341,8 +1395,8 @@ export const CvStudioPage: React.FC = () => {
                   })}
 
                   {extraStatic.map((eb, eIdx) => (
-                    <div key={eIdx} style={{ display: 'flex', gap: 8, fontSize: 12.6, lineHeight: 1.44, padding: '2px 0' }}>
-                      <span style={{ color: 'var(--n500)', fontWeight: 700 }}>•</span>
+                    <div key={eIdx} className="t-cv-latex-bullet">
+                      <span style={{ fontWeight: 700 }}>•</span>
                       <span>{eb}</span>
                     </div>
                   ))}
@@ -1350,63 +1404,177 @@ export const CvStudioPage: React.FC = () => {
               );
             })
             : data.experiences.map((exp, expIdx) => (
-              <div key={expIdx} style={{ marginBottom: 8 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 3 }}>
-                  <div style={{ fontWeight: 700, fontSize: 13 }}>
-                    {exp.role} {exp.company ? `— ${exp.company}` : ''}
+              <div key={expIdx} className="t-cv-latex-entry">
+                <div className="t-cv-latex-subheading-row">
+                  <div style={{ fontWeight: 700, fontSize: 11.6 }}>
+                    {exp.role}
+                    {exp.company ? `, ${exp.company}` : ''}
                   </div>
-                  <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)' }}>
-                    {[exp.dates, exp.location].filter(Boolean).join(' · ')}
-                  </div>
+                  <div style={{ fontWeight: 700, fontSize: 11.1, whiteSpace: 'nowrap' }}>{exp.dates}</div>
                 </div>
+                {exp.location && <div style={{ fontStyle: 'italic', fontSize: 10.8, marginBottom: 3 }}>{exp.location}</div>}
+                {exp.roleIntro && (
+                  <p className="t-cv-latex-profile-body" style={{ marginTop: 3, marginBottom: 4 }}>
+                    {exp.roleIntro}
+                  </p>
+                )}
                 {exp.bullets.map((b, bi) => (
-                  <div key={bi} style={{ display: 'flex', gap: 8, fontSize: 12.6, lineHeight: 1.44, padding: '2px 0' }}>
-                    <span style={{ color: 'var(--thread)', fontWeight: 700 }}>•</span>
-                    <span>{b}</span>
-                  </div>
+                  <React.Fragment key={bi}>
+                    <div className="t-cv-latex-bullet">
+                      <span style={{ fontWeight: 700 }}>•</span>
+                      <span>
+                        {b}
+                        {exp.bulletLinks?.[bi] && (
+                          <>
+                            {' '}
+                            <a
+                              href={exp.bulletLinks[bi]}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="t-cv-latex-contact-link"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                            >
+                              Link <FaLinkIcon size="0.72em" />
+                            </a>
+                          </>
+                        )}
+                      </span>
+                    </div>
+                    {exp.bulletStacks?.[bi] && (
+                      <div className="t-cv-latex-subbullet">
+                        <span>◦</span>
+                        <span>Stack: {exp.bulletStacks[bi]}</span>
+                      </div>
+                    )}
+                  </React.Fragment>
                 ))}
               </div>
             ))}
         </div>
 
-        {/* Projects & Education / Certifications */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 18 }}>
-          <div>
-            <div className="t-mono" style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', borderBottom: '1px solid var(--n300)', paddingBottom: 2, marginBottom: 6 }}>
-              FEATURED PROJECTS
-            </div>
+        {/* Projects (Single Column matching cv(1)(1).tex) */}
+        {data.projects.length > 0 && (
+          <div className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">Projects</div>
             {data.projects.map((pr, i) => (
-              <div key={i} style={{ marginBottom: 6 }}>
-                <div style={{ fontWeight: 600, fontSize: 12.2 }}>{pr.name}</div>
-                <div style={{ fontSize: 11.8, color: 'var(--n700)', lineHeight: 1.4 }}>{pr.summary}</div>
+              <div key={i} className="t-cv-latex-entry">
+                <div className="t-cv-latex-subheading-row" style={{ marginBottom: 2 }}>
+                  <div style={{ fontSize: 11.4 }}>
+                    <strong>{pr.name}</strong>
+                    {pr.tech && (
+                      <>
+                        {' | '}
+                        <em>{pr.tech}</em>
+                      </>
+                    )}
+                    {pr.link && (
+                      <>
+                        {' | '}
+                        <a
+                          href={pr.link}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="t-cv-latex-contact-link"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                        >
+                          Link <FaLinkIcon size="0.72em" />
+                        </a>
+                      </>
+                    )}
+                  </div>
+                  {pr.dates && <div style={{ fontWeight: 700, fontSize: 11, whiteSpace: 'nowrap' }}>{pr.dates}</div>}
+                </div>
+                {(pr.bullets && pr.bullets.length > 0 ? pr.bullets : [pr.summary]).map((b, bi) => (
+                  <div key={bi} className="t-cv-latex-bullet">
+                    <span style={{ fontWeight: 700 }}>•</span>
+                    <span>{b}</span>
+                  </div>
+                ))}
               </div>
             ))}
           </div>
+        )}
 
-          <div>
-            <div className="t-mono" style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.12em', borderBottom: '1px solid var(--n300)', paddingBottom: 2, marginBottom: 6 }}>
-              EDUCATION, CERTS &amp; LANGUAGES
-            </div>
-            {data.education.map((ed, i) => (
-              <div key={i} style={{ marginBottom: 5 }}>
-                <div style={{ fontWeight: 600, fontSize: 12.2 }}>{ed.title}</div>
-                <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)' }}>
-                  {ed.subtitle}
+        {/* Technical Skills */}
+        {data.skillRows.length > 0 && (
+          <div className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">Technical Skills</div>
+            <div style={{ paddingLeft: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {data.skillRows.map((row, idx) => (
+                <div key={idx} style={{ fontSize: 11.2, lineHeight: 1.4, textAlign: 'justify' }}>
+                  <strong>{row.label}:</strong> {row.value}
                 </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Education */}
+        {data.education.length > 0 && (
+          <div className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">Education</div>
+            {data.education.map((ed, i) => (
+              <div key={i} className="t-cv-latex-entry">
+                <div className="t-cv-latex-subheading-row">
+                  <div style={{ fontWeight: 700, fontSize: 11.5 }}>{ed.title}</div>
+                  {ed.dates && <div style={{ fontWeight: 700, fontSize: 11.1 }}>{ed.dates}</div>}
+                </div>
+                <div style={{ fontStyle: 'italic', fontSize: 11 }}>{ed.subtitle}</div>
+                {ed.grade && <div style={{ fontSize: 11, marginTop: 2 }}>Grade: {ed.grade}</div>}
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Certificates */}
+        {data.certs.length > 0 && (
+          <div className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">Certificates</div>
             {data.certs.map((c, i) => (
-              <div key={i} className="t-mono" style={{ fontSize: 10.5, color: 'var(--n700)', marginTop: 3 }}>
+              <div key={i} style={{ fontSize: 11.2, lineHeight: 1.4, marginBottom: 3 }}>
                 {c}
               </div>
             ))}
-            {data.languages && (
-              <div className="t-mono" style={{ fontSize: 10.5, color: 'var(--n500)', marginTop: 4 }}>
-                Languages: {data.languages}
-              </div>
-            )}
           </div>
-        </div>
+        )}
+
+        {/* Languages */}
+        {data.languages && (
+          <div className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">Languages</div>
+            <div style={{ fontSize: 11.2, lineHeight: 1.45 }}>{data.languages}</div>
+          </div>
+        )}
+
+        {/* User-Added Custom Sections */}
+        {(data.customSections || []).map((cs, csIdx) => (
+          <div key={`${cs.title}_${csIdx}`} className="t-cv-latex-section">
+            <div className="t-cv-latex-section-title">{cs.title}</div>
+            {cs.items.map((item, itIdx) => (
+              <div key={itIdx} className="t-cv-latex-entry">
+                {(item.title || item.right) && (
+                  <div className="t-cv-latex-subheading-row">
+                    <div style={{ fontWeight: 700, fontSize: 11.5 }}>{item.title}</div>
+                    {item.right && <div style={{ fontWeight: 700, fontSize: 11.1 }}>{item.right}</div>}
+                  </div>
+                )}
+                {(item.subtitle || item.subright) && (
+                  <div className="t-cv-latex-subheading-row" style={{ fontStyle: 'italic', fontSize: 11 }}>
+                    <div>{item.subtitle}</div>
+                    <div>{item.subright}</div>
+                  </div>
+                )}
+                {item.text && <p className="t-cv-latex-profile-body">{item.text}</p>}
+                {item.bullets.map((b, bi) => (
+                  <div key={bi} className="t-cv-latex-bullet">
+                    <span style={{ fontWeight: 700 }}>•</span>
+                    <span>{b}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        ))}
       </div>
     );
   };
@@ -1422,7 +1590,7 @@ export const CvStudioPage: React.FC = () => {
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, marginBottom: 6 }}>
                   <TailoredIcon name="cv" size={14} color="var(--kraft)" />
                   <span className="t-mono" style={{ fontSize: 10.5, fontWeight: 600, letterSpacing: '0.09em', color: 'var(--kraft)' }}>
-                    NEW CV · 1-PAGE ATS BUILD
+                    NEW CV · ATS LATEX BUILD
                   </span>
                 </div>
                 <h2 style={{ fontFamily: 'var(--font-voice)', fontSize: 23, fontWeight: 540, color: 'var(--chalk)', margin: 0, letterSpacing: '-0.02em' }}>
@@ -1918,7 +2086,17 @@ export const CvStudioPage: React.FC = () => {
             ›
           </button>
           <span style={{ opacity: 0.35 }}>|</span>
-          <span>Page 1/1</span>
+          <span>
+            {(parsedLiveCv.summary.trim() ? 1 : 0) +
+              (parsedLiveCv.experiences.length > 0 ? 1 : 0) +
+              (parsedLiveCv.education.length > 0 ? 1 : 0) +
+              (parsedLiveCv.skillRows.length > 0 ? 1 : 0) +
+              (parsedLiveCv.projects.length > 0 ? 1 : 0) +
+              (parsedLiveCv.certs.length > 0 ? 1 : 0) +
+              (parsedLiveCv.languages.trim() ? 1 : 0) +
+              (parsedLiveCv.customSections?.length || 0)}{' '}
+            sections
+          </span>
           <span style={{ opacity: 0.35 }}>|</span>
           <button
             type="button"
@@ -2401,6 +2579,21 @@ export const CvStudioPage: React.FC = () => {
                 type="button"
                 className="t-atelier-topbar-ghost"
                 onClick={() => {
+                  setAddSectionOpen(true);
+                  setCustomizeOpen(false);
+                  setExportOpen(false);
+                  setIdentityMenuOpen(false);
+                  setJobMenuOpen(false);
+                }}
+              >
+                <TailoredIcon name="plus" size={13} color="var(--chalk)" />
+                <span>Add Section</span>
+              </button>
+
+              <button
+                type="button"
+                className="t-atelier-topbar-ghost"
+                onClick={() => {
                   setCustomizeOpen((v) => !v);
                   setExportOpen(false);
                   setIdentityMenuOpen(false);
@@ -2417,6 +2610,8 @@ export const CvStudioPage: React.FC = () => {
                 onClick={() => {
                   setExportOpen((v) => !v);
                   setCustomizeOpen(false);
+                  setIdentityMenuOpen(false);
+                  setJobMenuOpen(false);
                 }}
               >
                 <span>Export PDF</span>
@@ -2426,7 +2621,37 @@ export const CvStudioPage: React.FC = () => {
           )}
 
           {customizeOpen && !isBlankCvMode && (
-            <div className="t-popover" style={{ top: 44, right: 112, width: 290 }}>
+            <div className="t-popover" style={{ top: 44, right: 112, width: 320 }}>
+              <div className="t-atelier-popover-label">CV Layout</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                {CV_LAYOUT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={opt.hint}
+                    className={`t-atelier-popover-chip ${cvStyle.layout === opt.id ? 't-atelier-popover-chip--active' : ''}`}
+                    onClick={() => updateCvStyle({ layout: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="t-atelier-popover-label">CV Font</div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                {CV_FONT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`t-atelier-popover-chip ${cvStyle.font === opt.id ? 't-atelier-popover-chip--active' : ''}`}
+                    onClick={() => updateCvStyle({ font: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--n500)', marginBottom: 12, lineHeight: 1.35 }}>
+                Styling layer applied after AI edits — never affects agent grounding or page-break guards.
+              </div>
               <div className="t-atelier-popover-label">Paper Density</div>
               <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
                 {(['cozy', 'compact'] as const).map((d) => (
@@ -2437,21 +2662,7 @@ export const CvStudioPage: React.FC = () => {
                       }`}
                     onClick={() => setPaperDensity(d)}
                   >
-                    {d === 'cozy' ? 'Cozy Paper' : 'Compact 1-Page'}
-                  </button>
-                ))}
-              </div>
-              <div className="t-atelier-popover-label">Tailor Intensity</div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-                {(['Surgical', 'Metrics+', 'Executive'] as const).map((i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    className={`t-atelier-popover-chip ${tailorIntensity === i ? 't-atelier-popover-chip--active' : ''
-                      }`}
-                    onClick={() => setTailorIntensity(i)}
-                  >
-                    {i}
+                    {d === 'cozy' ? 'Cozy' : 'Compact'}
                   </button>
                 ))}
               </div>
@@ -2461,11 +2672,10 @@ export const CvStudioPage: React.FC = () => {
                 style={{ background: 'var(--paper)' }}
                 onClick={() => {
                   setCustomizeOpen(false);
-                  if (activeStudioDoc) setSelectedCvForJob(activeStudioJob.id, activeStudioDoc.doc_id);
-                  openJobInCoverLetters(activeStudioJob, { mode: 'pitch' });
+                  navigateTo('/account');
                 }}
               >
-                <span>Open Matching Cover Letter</span>
+                <span>View &amp; Edit Saved AI Memories</span>
                 <span>→</span>
               </button>
             </div>
@@ -2481,7 +2691,7 @@ export const CvStudioPage: React.FC = () => {
                   onClick={() => {
                     if (activeStudioDoc) CvFitAPI.downloadArtifact(activeStudioDoc, 'pdf');
                     setExportOpen(false);
-                    pushToast('Compiled clean 1-page ATS PDF.');
+                    pushToast('Compiled clean ATS PDF.');
                   }}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -2495,8 +2705,9 @@ export const CvStudioPage: React.FC = () => {
                   className="t-atelier-menu-row"
                   style={{ background: 'var(--paper)' }}
                   onClick={() => {
-                    if (latexOverrides[docKey] || isImportedCustomDoc || !activeStudioDoc) {
-                      const blob = new Blob([activeLatex], { type: 'application/x-tex;charset=utf-8' });
+                    const styledTex = applyCvStyleLayerClient(activeLatex, cvStyle);
+                    if (latexOverrides[docKey] || isImportedCustomDoc || !activeStudioDoc || cvStyle.layout !== 'classic' || cvStyle.font !== 'classic_cm') {
+                      const blob = new Blob([styledTex], { type: 'application/x-tex;charset=utf-8' });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
@@ -2546,6 +2757,128 @@ export const CvStudioPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {addSectionOpen && (
+        <div className="t-backdrop" onClick={() => setAddSectionOpen(false)}>
+          <div
+            className="t-atelier-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add Custom CV Section"
+            style={{ width: 500, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12 }}>
+              <div>
+                <span className="t-eyebrow">Custom CV Section</span>
+                <h3 style={{ fontSize: 22, marginTop: 4, marginBottom: 0 }}>Add a New Section</h3>
+              </div>
+              <button
+                type="button"
+                className="t-atelier-icon-btn"
+                onClick={() => setAddSectionOpen(false)}
+                aria-label="Close"
+                title="Close (Esc)"
+              >
+                <TailoredIcon name="close" size={14} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+              {['Publications', 'Awards & Honors', 'Leadership', 'Volunteering', 'Open Source', 'Patents'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`t-atelier-popover-chip ${newSectionTitle.trim() === preset ? 't-atelier-popover-chip--active' : ''}`}
+                  onClick={() => setNewSectionTitle(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 5 }}>
+                  Section Title *
+                </label>
+                <input
+                  className="t-atelier-inline-input"
+                  placeholder="e.g. Publications, Awards & Honors, Leadership"
+                  value={newSectionTitle}
+                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 8 }}>
+                <div>
+                  <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 5 }}>
+                    Entry Heading (optional)
+                  </label>
+                  <input
+                    className="t-atelier-inline-input"
+                    placeholder="e.g. Best Paper Award — NeurIPS"
+                    value={newSectionSubtitle}
+                    onChange={(e) => setNewSectionSubtitle(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 5 }}>
+                    Date (optional)
+                  </label>
+                  <input
+                    className="t-atelier-inline-input"
+                    placeholder="e.g. 2025"
+                    value={newSectionDate}
+                    onChange={(e) => setNewSectionDate(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 5 }}>
+                  Bullet Points (one per line)
+                </label>
+                <textarea
+                  className="t-atelier-inline-input"
+                  rows={3}
+                  placeholder="Describe your achievement or contribution..."
+                  value={newSectionBullets}
+                  onChange={(e) => setNewSectionBullets(e.target.value)}
+                />
+              </div>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--n500)', marginTop: 10 }}>
+              Section stays together on one page automatically and is visible to the AI coach.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="t-atelier-btn-tonal" onClick={() => setAddSectionOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="t-atelier-btn-primary"
+                disabled={!newSectionTitle.trim()}
+                onClick={() => {
+                  const nextTex = appendCustomSectionToLatex(activeLatex, newSectionTitle.trim(), {
+                    subtitle: newSectionSubtitle.trim() || undefined,
+                    date: newSectionDate.trim() || undefined,
+                    bullets: newSectionBullets
+                      .split('\n')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  });
+                  handleLatexChange(nextTex);
+                  setNewSectionTitle('');
+                  setNewSectionSubtitle('');
+                  setNewSectionDate('');
+                  setNewSectionBullets('');
+                  setAddSectionOpen(false);
+                  pushToast(`Added "${newSectionTitle.trim()}" section.`, { variant: 'success' });
+                }}
+              >
+                Add Section to CV
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

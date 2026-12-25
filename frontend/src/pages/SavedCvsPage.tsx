@@ -87,7 +87,7 @@ export const SavedCvsPage: React.FC = () => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span className="t-mono" style={{ fontSize: 10.5, color: 'var(--kraft)', letterSpacing: '0.1em' }}>
-            CANONICAL BASE TEMPLATES (0 CR):
+            CANONICAL BASE TEMPLATES (0 THREADS):
           </span>
           {profile.career_personas.map((p) => (
             <button
@@ -329,7 +329,7 @@ export const SavedCvsPage: React.FC = () => {
                 }}
               >
                 <span className="t-mono" style={{ fontSize: 11, color: 'var(--n700)' }}>
-                  All saved drafts re-compile, diff, and download PDF/.tex at 0 credits forever.
+                  All saved drafts re-compile, diff, and download PDF/.tex at 0 threads forever.
                 </span>
                 <button type="button" className="t-btn t-btn--subtle t-btn--sm" onClick={() => navigateTo('/radar')}>
                   + Tailor New Role

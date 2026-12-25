@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
-import { EmptyState, FitDial, MeasureRulerBar } from '../brand/BrandElements';
+import { AtelierFrenchCurveBackdrop, EmptyState, FitDial, MeasureRulerBar } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { SAMPLE_PROFILE } from '../services/profileApi';
 import { evaluateAllPersonas, computeNinePillarFit } from '../utils/fitEngine';
@@ -65,7 +65,7 @@ export const JobDetailPage: React.FC = () => {
     const missing = selectedEval.missingSkills.slice(0, 3).join(', ') || 'none detected';
     const matched = selectedEval.matchedSkills.slice(0, 4).join(', ');
     setAiAnswer(
-      `Grounded check against ${selectedEval.personaTitle}: You directly match ${matched}. The gap (${missing}) can be bridged truthfully in CV Studio by emphasizing production architecture and deployment rigor from your Swvl/Noor work — no unverified skills needed. (0 credits used)`
+      `Grounded check against ${selectedEval.personaTitle}: You directly match ${matched}. The gap (${missing}) can be bridged truthfully in CV Studio by emphasizing production architecture and deployment rigor from your Swvl/Noor work — no unverified skills needed. (0 threads used)`
     );
     setAiQuestion('');
   };
@@ -75,84 +75,99 @@ export const JobDetailPage: React.FC = () => {
   };
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <ResizableSplitPane
-        storageKey="job_detail_split"
-        defaultLeftPct={58}
-        minLeftPx={420}
-        minRightPx={360}
-        left={
-          <div style={{ padding: '28px 32px 64px' }}>
-            <button
-              type="button"
-              className="t-btn t-btn--ghost t-btn--sm"
-              onClick={() => navigateTo('/radar')}
-              style={{ marginBottom: 14, paddingLeft: 0 }}
-            >
-              <TailoredIcon name="back" size={14} />
-              Back to Job Radar
-            </button>
+    <div className="t-dash-shell" style={{ height: '100vh', minHeight: 0, overflow: 'hidden' }}>
+      <header className="t-dash-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="t-atelier-topbar-ghost"
+            onClick={() => navigateTo('/radar')}
+          >
+            <TailoredIcon name="back" size={14} color="currentColor" />
+            Back to Job Radar
+          </button>
+          <span style={{ fontWeight: 600, fontSize: 15, color: 'var(--paper)' }}>
+            {cleanCompanyName(job.company_name)} — {cleanTargetJobTitle(job.title)}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="t-atelier-btn-primary"
+          onClick={() => openJobInStudio(job)}
+        >
+          {unlockedCv || existingDoc ? 'Open Tailored CV (0 threads)' : 'Tailor CV in Studio (1 thread)'}
+        </button>
+      </header>
 
-            {/* Role Header */}
-            <div className="t-card" style={{ padding: '24px 26px', marginBottom: 20 }}>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                <span className="t-chip t-chip--notch">{job.source_type || 'radar'}</span>
-                <span className="t-chip">{job.location_type || 'Hybrid'}</span>
-                {isDirectChannel ? (
-                  <span className="t-chip t-chip--strong">Recruiter Contact Present</span>
-                ) : (
-                  <span className="t-chip t-chip--mist">External Portal</span>
-                )}
-              </div>
+      <div className="t-atelier-split-stage">
+        <AtelierFrenchCurveBackdrop />
+        <ResizableSplitPane
+          storageKey="job_detail_split"
+          defaultLeftPct={58}
+          minLeftPx={420}
+          minRightPx={360}
+          left={
+            <div className="t-atelier-pane" style={{ padding: '26px 30px 64px' }}>
+              {/* Role Header */}
+              <div className="t-vault-subcard" style={{ padding: '22px 24px', marginBottom: 18 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <span className="t-chip t-chip--notch">{job.source_type || 'radar'}</span>
+                  <span className="t-chip">{job.location_type || 'Hybrid'}</span>
+                  {isDirectChannel ? (
+                    <span className="t-chip t-chip--strong">Recruiter Contact Present</span>
+                  ) : (
+                    <span className="t-chip t-chip--mist">External Portal</span>
+                  )}
+                </div>
 
-              <h1 style={{ fontSize: 30, margin: 0 }}>{cleanTargetJobTitle(job.title)}</h1>
-              <div className="t-mono" style={{ fontSize: 13, color: 'var(--n700)', marginTop: 6 }}>
-                {cleanCompanyName(job.company_name)} · {job.location}
-              </div>
+                <h1 style={{ fontSize: 28, margin: 0 }}>{cleanTargetJobTitle(job.title)}</h1>
+                <div className="t-mono" style={{ fontSize: 13, color: 'var(--n700)', marginTop: 6 }}>
+                  {cleanCompanyName(job.company_name)} · {job.location}
+                </div>
 
-              <div style={{ display: 'flex', gap: 8, marginTop: 18, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="t-btn t-btn--primary"
-                  onClick={() => openJobInStudio(job)}
-                >
-                  {unlockedCv || existingDoc ? 'Open Tailored CV (0 cr)' : 'Tailor CV in Studio (1 cr)'}
-                </button>
-                <button
-                  type="button"
-                  className="t-btn t-btn--outline"
-                  onClick={() => {
-                    addToInterest(job);
-                    pushToast('Saved to Shortlist.');
-                  }}
-                >
-                  <TailoredIcon name="save" size={14} />
-                  Save to Shortlist
-                </button>
-                <button
-                  type="button"
-                  className="t-btn t-btn--subtle"
-                  onClick={() => addToPipeline(job, 'saved')}
-                >
-                  Track in Pipeline
-                </button>
-                {job.url && (
-                  <a
-                    href={job.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="t-btn t-btn--ghost t-btn--sm"
+                <div style={{ display: 'flex', gap: 8, marginTop: 18, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-primary"
+                    onClick={() => openJobInStudio(job)}
                   >
-                    Original Posting
-                    <TailoredIcon name="external" size={13} />
-                  </a>
-                )}
+                    {unlockedCv || existingDoc ? 'Open Tailored CV (0 threads)' : 'Tailor CV in Studio (1 thread)'}
+                  </button>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-tonal"
+                    onClick={() => {
+                      addToInterest(job);
+                      pushToast('Saved to Shortlist.');
+                    }}
+                  >
+                    <TailoredIcon name="save" size={14} />
+                    Save to Shortlist
+                  </button>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-tonal"
+                    onClick={() => addToPipeline(job, 'saved')}
+                  >
+                    Track in Pipeline
+                  </button>
+                  {job.url && (
+                    <a
+                      href={job.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="t-atelier-btn-ghost"
+                    >
+                      Original Posting
+                      <TailoredIcon name="external" size={13} />
+                    </a>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {/* Multi-Persona Fit Comparison Matrix */}
-            <div className="t-card" style={{ padding: '20px 24px', marginBottom: 20 }}>
-              <span className="t-eyebrow">Parallel Persona Scoring · 0 Credits</span>
+              {/* Multi-Persona Fit Comparison Matrix */}
+              <div className="t-vault-subcard" style={{ padding: '20px 24px', marginBottom: 18 }}>
+              <span className="t-eyebrow">Parallel Persona Scoring · 0 Threads</span>
               <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 12 }}>
                 Multi-Persona Fit Comparison Matrix
               </h2>
@@ -195,9 +210,9 @@ export const JobDetailPage: React.FC = () => {
             </div>
 
             {/* Structured Role Description & Responsibilities */}
-            <div className="t-card" style={{ padding: '22px 26px', marginBottom: 20 }}>
+            <div className="t-vault-subcard" style={{ padding: '22px 26px', marginBottom: 18 }}>
               <span className="t-eyebrow">Normalized Role Brief</span>
-              <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 12 }}>Role Summary & Responsibilities</h2>
+              <h2 style={{ fontSize: 20, marginTop: 4, marginBottom: 12 }}>Role Summary &amp; Responsibilities</h2>
               <p style={{ fontSize: 14.5, lineHeight: 1.6, color: 'var(--n700)', marginBottom: 16 }}>
                 {job.raw_description}
               </p>
@@ -215,10 +230,10 @@ export const JobDetailPage: React.FC = () => {
               {existingDoc ? (
                 <button
                   type="button"
-                  className="t-btn t-btn--outline t-btn--sm"
+                  className="t-atelier-btn-tonal"
                   onClick={() => openDocInStudio(existingDoc.doc_id)}
                 >
-                  Open Existing Artifact ({existingDoc.fit_score ?? best.overallScore}% Fit · 0 cr)
+                  Open Existing Artifact ({existingDoc.fit_score ?? best.overallScore}% Fit · 0 threads)
                 </button>
               ) : (
                 <span className="t-mono" style={{ fontSize: 11.5, color: 'var(--n500)' }}>
@@ -227,7 +242,7 @@ export const JobDetailPage: React.FC = () => {
               )}
               <button
                 type="button"
-                className="t-btn t-btn--ghost t-btn--sm"
+                className="t-atelier-btn-ghost"
                 onClick={() => {
                   hideJob(job.id);
                   navigateTo('/radar');
@@ -240,7 +255,7 @@ export const JobDetailPage: React.FC = () => {
           </div>
         }
         right={
-          <div style={{ padding: '26px 26px 64px', background: 'var(--paper)', minHeight: '100%' }}>
+          <div className="t-atelier-pane" style={{ padding: '26px 26px 64px' }}>
             {/* Prominent FitDial + Verdict */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 18, paddingBottom: 16, borderBottom: '1.5px solid var(--ink)' }}>
               <FitDial score={selectedEval.overallScore} size={92} />
@@ -340,9 +355,9 @@ export const JobDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Inline Ask AI About Fit Mini-Drawer (0 Credits) */}
+            {/* Inline Ask AI About Fit Mini-Drawer (0 Threads) */}
             <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--n300)' }}>
-              <div className="t-label" style={{ marginBottom: 6 }}>Ask AI About Fit (0 cr)</div>
+              <div className="t-label" style={{ marginBottom: 6 }}>Ask AI About Fit (0 threads)</div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   className="t-input"
@@ -351,7 +366,7 @@ export const JobDetailPage: React.FC = () => {
                   onChange={(e) => setAiQuestion(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && askInlineFitAi()}
                 />
-                <button type="button" className="t-btn t-btn--ink t-btn--sm" onClick={askInlineFitAi}>
+                <button type="button" className="t-atelier-btn-primary" onClick={askInlineFitAi}>
                   Ask
                 </button>
               </div>
@@ -364,6 +379,7 @@ export const JobDetailPage: React.FC = () => {
           </div>
         }
       />
+      </div>
     </div>
   );
 };

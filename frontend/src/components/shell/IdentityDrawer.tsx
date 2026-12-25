@@ -192,7 +192,7 @@ export const IdentityDrawer: React.FC = () => {
             }}
           >
             <TailoredIcon name="credit" size={15} />
-            <span>Plans, Credits &amp; Ledger</span>
+            <span>Plans, Threads &amp; Ledger</span>
           </button>
           <button
             type="button"

@@ -1,5 +1,11 @@
 import type { CareerPersona, UserProfilePayload } from '../services/profileApi';
 
+export interface ParsedLatexContact {
+  kind: 'phone' | 'email' | 'linkedin' | 'github' | 'link' | 'other';
+  label: string;
+  href?: string;
+}
+
 export interface ParsedLatexSkillRow {
   label: string;
   value: string;
@@ -10,18 +16,42 @@ export interface ParsedLatexExperience {
   company: string;
   dates: string;
   location: string;
+  roleIntro?: string;
   bullets: string[];
+  bulletStacks?: Record<number, string>;
+  bulletLinks?: Record<number, string>;
 }
 
 export interface ParsedLatexProject {
   name: string;
   tech?: string;
+  dates?: string;
+  link?: string;
   summary: string;
+  bullets?: string[];
 }
 
 export interface ParsedLatexEducation {
   title: string;
   subtitle: string;
+  dates?: string;
+  location?: string;
+  grade?: string;
+  gradProject?: ParsedLatexProject;
+}
+
+export interface ParsedLatexCustomItem {
+  title?: string;
+  right?: string;
+  subtitle?: string;
+  subright?: string;
+  bullets: string[];
+  text?: string;
+}
+
+export interface ParsedLatexCustomSection {
+  title: string;
+  items: ParsedLatexCustomItem[];
 }
 
 export interface LatexSyntaxWarning {
@@ -33,7 +63,9 @@ export interface ParsedLatexCv {
   fullName: string;
   headlineLine: string;
   contactLine: string;
+  contacts?: ParsedLatexContact[];
   summary: string;
+  coreCompetencies?: string;
   skillRows: ParsedLatexSkillRow[];
   experiences: ParsedLatexExperience[];
   flatBullets: string[];
@@ -41,6 +73,7 @@ export interface ParsedLatexCv {
   education: ParsedLatexEducation[];
   certs: string[];
   languages: string;
+  customSections?: ParsedLatexCustomSection[];
   warnings: LatexSyntaxWarning[];
 }
 
@@ -151,21 +184,27 @@ export function unescapeLatex(raw: string): string {
     .replace(/\\vspace\*?\{[^}]*\}/g, '')
     .replace(/\\hspace\*?\{[^}]*\}/g, ' ')
     .replace(/\\needspace\{[^}]*\}/g, '')
+    .replace(/\\nopagebreak(?:\[\d+\])?/g, '')
+    .replace(/\\begin\{minipage\}(?:\[[^\]]*\])?\{[^{}]*\}/g, '')
+    .replace(/\\end\{minipage\}/g, '')
+    .replace(/\\(noindent|par)\b/g, ' ')
+    .replace(/\\textbar\b/g, '|')
+    .replace(/\\;/g, ' ')
     .replace(/\\raisebox\{[^}]*\}(?:\{[^}]*\}|\\[a-zA-Z]+\*?)?/g, '')
     .replace(/\\raisebox[^\s\\{}]+\\height\\?/g, '')
-    .replace(/\\fa[A-Za-z]+\*?\\?/g, '')
+    .replace(/\\fa[A-Za-z0-9]+\*?\\?/g, '')
     .replace(/\\(resumeSubHeadingListStart|resumeSubHeadingListEnd|resumeItemListStart|resumeItemListEnd|resumeSubheading|resumeProjectHeading|newline)\b/g, ' ')
-    .replace(/\\(begin|end)\{samepage\}/g, '')
+    .replace(/\\(begin|end)\{(samepage|justify|center|itemize)\}(?:\[[^\]]*\])?/g, '')
     .replace(/\$\|\$/g, '|')
     .replace(/\\cdot\b/g, '·');
 
   text = unwrapCommand(text, 'href', 1);
-  for (const cmd of ['textbf', 'emph', 'underline', 'textit', 'textrm', 'texttt', 'small', 'normalsize', 'huge', 'Huge', 'text']) {
+  for (const cmd of ['textbf', 'emph', 'underline', 'textit', 'textrm', 'texttt', 'textnormal', 'small', 'normalsize', 'scriptsize', 'huge', 'Huge', 'text']) {
     text = unwrapCommand(text, cmd, 0);
   }
 
   return text
-    .replace(/\\(Huge|huge|large|Large|small|normalsize|footnotesize|scshape|bfseries|itshape|raggedright|centering)\b/g, '')
+    .replace(/\\(Huge|huge|large|Large|small|normalsize|scriptsize|footnotesize|scshape|bfseries|itshape|raggedright|centering)\b/g, '')
     .replace(/\\&/g, '&')
     .replace(/\\%/g, '%')
     .replace(/\\_/g, '_')
@@ -183,20 +222,14 @@ export function unescapeLatex(raw: string): string {
     .trim();
 }
 
-function wrapProseLines(text: string, maxLen = 78): string[] {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const lines: string[] = [];
-  let current = '';
-  for (const w of words) {
-    if (current && current.length + 1 + w.length > maxLen) {
-      lines.push(current);
-      current = w;
-    } else {
-      current = current ? `${current} ${w}` : w;
-    }
-  }
-  if (current) lines.push(current);
-  return lines.length > 0 ? lines : [''];
+function wrapKeepTogetherClient(lines: string[], trailingSpace = '8pt'): string[] {
+  if (lines.length === 0) return [];
+  return [
+    '\\noindent\\begin{minipage}{\\textwidth}',
+    ...lines,
+    `\\end{minipage}\\par\\vspace{${trailingSpace}}`,
+    '',
+  ];
 }
 
 export function buildCanonicalCvLatex({
@@ -208,97 +241,298 @@ export function buildCanonicalCvLatex({
   bullets,
 }: BuildCanonicalLatexParams): string {
   const fullName = escapeLatex(profile.personal_info.full_name || 'Candidate');
+  const roleTitle = escapeLatex(activePersona?.target_title || 'AI & Data Engineer');
   const email = escapeLatex(profile.personal_info.primary_email || '');
-  const linkedin = escapeLatex(
-    (profile.personal_info.links.linkedin || 'linkedin.com/in/candidate').replace(/^https?:\/\//, '')
+  const linkedinUrl = escapeLatex(profile.personal_info.links.linkedin || 'https://linkedin.com/in/candidate');
+  const linkedinDisplay = escapeLatex(
+    (profile.personal_info.links.linkedin || 'linkedin.com/in/candidate').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
   );
-  const github = escapeLatex(
-    (profile.personal_info.links.github || 'github.com/candidate').replace(/^https?:\/\//, '')
+  const githubUrl = escapeLatex(profile.personal_info.links.github || 'https://github.com/candidate');
+  const githubDisplay = escapeLatex(
+    (profile.personal_info.links.github || 'github.com/candidate').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
   );
-  const headline = `${escapeLatex(activePersona?.target_title || 'AI & Data Engineer')} \\cdot ${escapeLatex(locationLabel)}`;
-  const contact = `${escapeLatex(phoneDisplay)} \\cdot ${email} \\cdot ${linkedin} \\cdot ${github}`;
+  const phoneClean = escapeLatex(phoneDisplay.replace(/\s+/g, ''));
+
+  const contactBar = [
+    `\\raisebox{-0.1\\height}\\faPhone\\ ${phoneClean}`,
+    email ? `\\href{mailto:${email}}{\\raisebox{-0.2\\height}\\faEnvelope\\  \\underline{${email}}}` : '',
+    `\\href{${linkedinUrl}}{\\raisebox{-0.2\\height}\\faLinkedin\\ \\underline{${linkedinDisplay}}}`,
+    `\\href{${githubUrl}}{\\raisebox{-0.2\\height}\\faGithub\\ \\underline{${githubDisplay}}}`,
+  ]
+    .filter(Boolean)
+    .join(' ~ ');
 
   const skills = activePersona?.skills_and_tools;
   const skillLines: string[] = [];
   if (skills) {
     if (skills.core_skills.length > 0) {
-      skillLines.push(`\\textbf{Core Disciplines:} ${escapeLatex(skills.core_skills.join(' · '))} \\\\`);
+      skillLines.push(`\\textbf{Core Competencies:} ${escapeLatex(skills.core_skills.join(', '))} \\\\`);
     }
     if (skills.programming_languages.length > 0) {
-      skillLines.push(`\\textbf{Languages \\& Data:} ${escapeLatex(skills.programming_languages.join(' · '))} \\\\`);
+      skillLines.push(`\\textbf{Programming Languages \\& Core:} ${escapeLatex(skills.programming_languages.join(', '))} \\\\`);
     }
     if (skills.frameworks_and_libraries.length > 0) {
-      skillLines.push(`\\textbf{Frameworks \\& AI:} ${escapeLatex(skills.frameworks_and_libraries.join(' · '))} \\\\`);
+      skillLines.push(`\\textbf{Frameworks \\& AI:} ${escapeLatex(skills.frameworks_and_libraries.join(', '))} \\\\`);
     }
     if (skills.tools_and_platforms.length > 0) {
-      skillLines.push(`\\textbf{Cloud \\& MLOps:} ${escapeLatex(skills.tools_and_platforms.join(' · '))}`);
+      skillLines.push(`\\textbf{Cloud, Databases \\& MLOps:} ${escapeLatex(skills.tools_and_platforms.join(', '))} \\\\`);
     }
   }
 
   const exps = activePersona?.experience_highlights || [];
-  const expBlocks = exps.map((exp, expIdx) => {
-    const roleBullets =
-      exps.length === 1
-        ? bullets.length >= exp.achievements.length
-          ? bullets
-          : [...bullets, ...exp.achievements.slice(bullets.length)]
-        : [
-            bullets[expIdx] ?? exp.achievements[0],
-            ...exp.achievements.slice(1),
-          ].filter(Boolean);
-    const items = (roleBullets.length > 0 ? roleBullets : exp.achievements)
-      .map((b) => `  \\item ${escapeLatex(b)}`)
-      .join('\n');
-    return `\\resumeSubheading{${escapeLatex(exp.role)}}{${escapeLatex(exp.company)}}{${escapeLatex(exp.start_date)} -- ${escapeLatex(exp.end_date)}}{${escapeLatex(exp.location || locationLabel)}}
-\\begin{itemize}
-${items}
-\\end{itemize}`;
-  });
+  const expSections: string[] = [];
+  if (exps.length > 0) {
+    const expEntries = exps.map((exp, expIdx) => {
+      const roleBullets =
+        exps.length === 1
+          ? bullets.length >= exp.achievements.length
+            ? bullets
+            : [...bullets, ...exp.achievements.slice(bullets.length)]
+          : [bullets[expIdx] ?? exp.achievements[0], ...exp.achievements.slice(1)].filter(Boolean);
+      const items = (roleBullets.length > 0 ? roleBullets : exp.achievements)
+        .map((b) => `    \\resumeItem{${escapeLatex(b)}}`)
+        .join('\n');
+      return [
+        '    \\resumeSubheading',
+        `      {${escapeLatex(exp.role)}, ${escapeLatex(exp.company)}}{${escapeLatex(exp.start_date)} -- ${escapeLatex(exp.end_date)}}`,
+        `      {${escapeLatex(exp.location || locationLabel)}}{{}}`,
+        '    \\textbf{Key achievements:}',
+        '      \\resumeItemListStart',
+        '            \\vspace{10pt}',
+        items,
+        '      \\resumeItemListEnd',
+      ];
+    });
+    const totalExpBullets = exps.reduce((acc, e) => acc + e.achievements.length, 0);
+    if (exps.length <= 2 && totalExpBullets <= 10) {
+      expSections.push(
+        ...wrapKeepTogetherClient([
+          '\\section{Professional Experience}',
+          '  \\resumeSubHeadingListStart',
+          ...expEntries.flatMap((eb, idx) => (idx < expEntries.length - 1 ? [...eb, '    \\vspace{10pt}'] : eb)),
+          '  \\resumeSubHeadingListEnd',
+        ])
+      );
+    } else {
+      expSections.push(
+        ...wrapKeepTogetherClient([
+          '\\section{Professional Experience}',
+          '  \\resumeSubHeadingListStart',
+          ...expEntries[0],
+          '  \\resumeSubHeadingListEnd',
+        ])
+      );
+      for (const eb of expEntries.slice(1)) {
+        expSections.push(...wrapKeepTogetherClient(['  \\resumeSubHeadingListStart', ...eb, '  \\resumeSubHeadingListEnd']));
+      }
+    }
+  }
 
-  const projects = (activePersona?.featured_projects || []).map(
-    (pr) =>
-      `\\resumeProjectHeading{${escapeLatex(pr.name)}}{${escapeLatex(pr.tech_stack.join(', '))}}
-\\begin{itemize}
-  \\item ${escapeLatex(pr.summary)}
-\\end{itemize}`
-  );
+  const projects = activePersona?.featured_projects || [];
+  const projectSections: string[] = [];
+  if (projects.length > 0) {
+    const projEntries = projects.map((pr) => [
+      '      \\resumeProjectHeading',
+      `         {\\textbf{${escapeLatex(pr.name)}} $|$ \\emph{${escapeLatex(pr.tech_stack.join(', '))}}}{}`,
+      '          \\resumeItemListStart',
+      `            \\resumeItem{${escapeLatex(pr.summary)}}`,
+      '          \\resumeItemListEnd',
+    ]);
+    if (projects.length <= 2) {
+      projectSections.push(
+        ...wrapKeepTogetherClient([
+          '\\section{Projects}',
+          '    \\vspace{10pt}',
+          '    \\resumeSubHeadingListStart',
+          ...projEntries.flatMap((pb, idx) => (idx < projEntries.length - 1 ? [...pb, '          \\vspace{10pt}'] : pb)),
+          '    \\resumeSubHeadingListEnd',
+        ])
+      );
+    } else {
+      projectSections.push(
+        ...wrapKeepTogetherClient([
+          '\\section{Projects}',
+          '    \\vspace{10pt}',
+          '    \\resumeSubHeadingListStart',
+          ...projEntries[0],
+          '    \\resumeSubHeadingListEnd',
+        ])
+      );
+      for (const pb of projEntries.slice(1)) {
+        projectSections.push(...wrapKeepTogetherClient(['    \\resumeSubHeadingListStart', ...pb, '    \\resumeSubHeadingListEnd']));
+      }
+    }
+  }
 
   const eduLines = (profile.education || []).map(
     (ed) =>
-      `\\resumeSubheading{${escapeLatex(ed.degree)}}{${escapeLatex(ed.institution)}}{${escapeLatex(String(ed.graduation_year || ''))}}{${escapeLatex(ed.grade_or_gpa || '')}}`
+      `    \\resumeSubheading\n      {${escapeLatex(ed.degree)}${ed.field_of_study ? ` - ${escapeLatex(ed.field_of_study)}` : ''}}{${escapeLatex(String(ed.graduation_year || ''))}}\n      {${escapeLatex(ed.institution)}}{${escapeLatex(locationLabel)}}`
   );
+  const eduGrade = profile.education?.[0]?.grade_or_gpa ? `  Grade: ${escapeLatex(profile.education[0].grade_or_gpa)}` : '';
 
-  const certLines = (activePersona?.certifications || [])
-    .slice(0, 2)
-    .map((c) => `${escapeLatex(c.name)} · ${escapeLatex(c.issuer)} \\\\`);
+  const certEntries = (activePersona?.certifications || []).map((c) => [
+    '  \\resumeSubHeadingListStart',
+    '    \\resumeSubheading',
+    `      {${escapeLatex(c.issuer)}}{{}}`,
+    `      {${escapeLatex(c.name)}}{${escapeLatex(c.issue_date || '')}}`,
+    '  \\resumeSubHeadingListEnd',
+  ]);
 
-  const langLine =
-    profile.languages.length > 0
-      ? `Languages: ${escapeLatex(profile.languages.map((l) => `${l.language} (${l.proficiency})`).join(', '))}`
-      : '';
+  const langLines = (profile.languages || []).flatMap((l, idx, arr) => [
+    `\\textbf{${escapeLatex(l.language)}:} \\textit{${escapeLatex(l.proficiency)}}`,
+    ...(idx < arr.length - 1 ? ['\\newline', '\\newline'] : []),
+  ]);
 
-  const wrappedSummaryLines = wrapProseLines(escapeLatex(summaryText), 78);
+  const customSectionLines: string[] = [];
+  for (const cs of profile.custom_sections || []) {
+    const inner: string[] = [`\\section{${escapeLatex(cs.section_title)}}`];
+    if (cs.items && cs.items.length > 0) {
+      inner.push('  \\resumeSubHeadingListStart');
+      for (const it of cs.items) {
+        if (it.subtitle || it.date || it.location_or_link) {
+          inner.push(
+            `    \\resumeSubheading{${escapeLatex(it.title)}}{${escapeLatex(it.date || '')}}{${escapeLatex(it.subtitle || '')}}{${escapeLatex(it.location_or_link || '')}}`
+          );
+        } else {
+          inner.push(`    \\item \\textbf{${escapeLatex(it.title)}}`);
+        }
+        const bList = it.bullet_points && it.bullet_points.length > 0 ? it.bullet_points : it.description ? [it.description] : [];
+        if (bList.length > 0) {
+          inner.push('    \\resumeItemListStart');
+          for (const b of bList) inner.push(`      \\resumeItem{${escapeLatex(b)}}`);
+          inner.push('    \\resumeItemListEnd');
+        }
+      }
+      inner.push('  \\resumeSubHeadingListEnd');
+    } else if (cs.content_text) {
+      inner.push('  \\resumeItemListStart');
+      for (const line of cs.content_text.split('\n').filter((x) => x.trim())) {
+        inner.push(`    \\resumeItem{${escapeLatex(line.trim())}}`);
+      }
+      inner.push('  \\resumeItemListEnd');
+    }
+    customSectionLines.push(...wrapKeepTogetherClient(inner));
+  }
 
   return [
-    '\\documentclass[10pt,letterpaper]{article}',
+    '%-------------------------',
+    '% Resume in Latex (cv(1)(1).tex layout)',
+    '%------------------------',
+    '',
+    '\\documentclass[letterpaper,11pt]{article}',
+    '',
+    '\\usepackage{ragged2e}',
+    '\\usepackage{latexsym}',
+    '\\usepackage[empty]{fullpage}',
+    '\\usepackage{titlesec}',
+    '\\usepackage{marvosym}',
+    '\\usepackage[usenames,dvipsnames]{color}',
+    '\\usepackage{verbatim}',
+    '\\usepackage{enumitem}',
+    '\\usepackage[hidelinks]{hyperref}',
+    '\\usepackage{fancyhdr}',
+    '\\usepackage[english]{babel}',
+    '\\usepackage{tabularx}',
+    '\\usepackage{fontawesome5}',
+    '\\usepackage{multicol}',
+    '\\usepackage{needspace}',
+    '\\setlength{\\multicolsep}{-3.0pt}',
+    '\\setlength{\\columnsep}{-1pt}',
+    '\\input{glyphtounicode}',
+    '',
+    '\\pagestyle{fancy}',
+    '\\fancyhf{}',
+    '\\fancyfoot{}',
+    '\\renewcommand{\\headrulewidth}{0pt}',
+    '\\renewcommand{\\footrulewidth}{0pt}',
+    '',
+    '% Adjust margins',
+    '\\addtolength{\\oddsidemargin}{-0.6in}',
+    '\\addtolength{\\evensidemargin}{-0.5in}',
+    '\\addtolength{\\textwidth}{1.19in}',
+    '\\addtolength{\\topmargin}{-.7in}',
+    '\\addtolength{\\textheight}{1.4in}',
+    '',
+    '\\urlstyle{same}',
+    '\\raggedbottom',
+    '\\raggedright',
+    '\\setlength{\\tabcolsep}{0in}',
+    '',
+    '% Anti-Split & Anti-Orphan Pagination Guards',
+    '\\widowpenalty=10000',
+    '\\clubpenalty=10000',
+    '\\displaywidowpenalty=10000',
+    '',
+    '% Sections formatting',
+    '\\titleformat{\\section}{',
+    '  \\vspace{-4pt}\\scshape\\raggedright\\large\\bfseries',
+    '}{}{0em}{}[\\color{black}\\titlerule \\vspace{10pt}\\nopagebreak]',
+    '',
+    '\\pdfgentounicode=1',
+    '',
+    '% Custom commands',
+    '\\newcommand{\\resumeItem}[1]{\\item\\small{{#1 \\vspace{-2pt}}}}',
+    '\\newcommand{\\resumeSubheading}[4]{',
+    '  \\needspace{4\\baselineskip}',
+    '  \\vspace{-2pt}\\item',
+    '    \\begin{tabular*}{1.0\\textwidth}[t]{l@{\\extracolsep{\\fill}}r}',
+    '      \\textbf{#1} & \\textbf{\\small #2} \\\\',
+    '      \\textit{\\small#3} & \\textit{\\small #4} \\\\',
+    '    \\end{tabular*}\\vspace{-7pt}',
+    '}',
+    '\\newcommand{\\resumeProjectHeading}[2]{',
+    '    \\needspace{4\\baselineskip}',
+    '    \\item',
+    '    \\begin{tabular*}{1.001\\textwidth}{l@{\\extracolsep{\\fill}}r}',
+    '      \\small#1 & \\textbf{\\small #2}\\\\',
+    '    \\end{tabular*}\\vspace{-7pt}',
+    '}',
+    '\\renewcommand\\labelitemi{$\\vcenter{\\hbox{\\tiny$\\bullet$}}$}',
+    '\\renewcommand\\labelitemii{$\\vcenter{\\hbox{\\tiny$\\bullet$}}$}',
+    '\\newcommand{\\resumeSubHeadingListStart}{\\begin{itemize}[leftmargin=0.0in, label={}]}',
+    '\\newcommand{\\resumeSubHeadingListEnd}{\\end{itemize}}',
+    '\\newcommand{\\resumeItemListStart}{\\begin{itemize}}',
+    '\\newcommand{\\resumeItemListEnd}{\\end{itemize}\\vspace{10pt}}',
+    '',
     '\\begin{document}',
     '',
     '\\begin{center}',
-    `  {\\Huge \\scshape ${fullName}} \\\\`,
-    `  ${headline} \\\\`,
-    `  ${contact}`,
+    `    {\\huge  ${fullName} | ${roleTitle}} \\\\ \\vspace{10pt}`,
+    `   ${escapeLatex(locationLabel)} \\\\ \\vspace{10pt}`,
+    `    \\small ${contactBar}`,
+    '    \\vspace{10pt}',
     '\\end{center}',
     '',
-    '\\section{Summary}',
-    ...wrappedSummaryLines,
-    '',
-    ...(skillLines.length > 0 ? ['\\section{Technical Skills}', ...skillLines, ''] : []),
-    ...(expBlocks.length > 0 ? ['\\section{Experience}', ...expBlocks, ''] : []),
-    ...(projects.length > 0 ? ['\\section{Projects}', ...projects, ''] : []),
-    ...(eduLines.length > 0 ? ['\\section{Education}', ...eduLines, ''] : []),
-    ...(certLines.length > 0 || langLine
-      ? ['\\section{Certificates \\& Languages}', ...certLines, ...(langLine ? [langLine] : []), '']
+    ...wrapKeepTogetherClient([
+      '\\section{Profile}',
+      '\\begin{justify}',
+      `\\textbf{${roleTitle}} ${escapeLatex(summaryText)}`,
+      '\\end{justify}',
+    ]),
+    ...expSections,
+    ...projectSections,
+    ...(skillLines.length > 0
+      ? wrapKeepTogetherClient([
+          '\\section{Technical Skills}',
+          '\\begin{itemize}[leftmargin=0.15in, label={}]',
+          '    \\normalsize{\\item{',
+          ...skillLines.flatMap((sl, idx) => (idx < skillLines.length - 1 ? [sl, '\\vspace{6pt}'] : [sl])),
+          '    }}',
+          '\\end{itemize}',
+        ])
       : []),
+    ...(eduLines.length > 0
+      ? wrapKeepTogetherClient([
+          '\\section{Education}',
+          '  \\resumeSubHeadingListStart',
+          ...eduLines,
+          '  \\resumeSubHeadingListEnd',
+          ...(eduGrade ? [eduGrade] : []),
+        ])
+      : []),
+    ...(certEntries.length > 0 ? wrapKeepTogetherClient(['\\section{Certificates}', ...certEntries.flat()]) : []),
+    ...(langLines.length > 0 ? wrapKeepTogetherClient(['\\section{Languages}', ...langLines]) : []),
+    ...customSectionLines,
     '\\end{document}',
   ].join('\n');
 }
@@ -447,31 +681,77 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
   const warnings = lintLatexSource(tex);
   const sections = splitLatexSections(tex);
 
-  // Header parsing
+  // Header parsing (including structured FontAwesome 5 contacts)
   let fullName = fallback.fullName;
   let headlineLine = fallback.headlineLine;
   let contactLine = fallback.contactLine;
+  let contacts: ParsedLatexContact[] | undefined = fallback.contacts;
   const centerMatch = tex.match(/\\begin\{center\}([\s\S]*?)\\end\{center\}/);
   if (centerMatch) {
-    const centerLines = centerMatch[1]
+    const rawCenter = centerMatch[1];
+    const centerLines = rawCenter
       .split('\n')
       .map((l) => unescapeLatex(stripUnescapedComment(l)))
       .filter(Boolean);
     if (centerLines[0]) fullName = centerLines[0];
     if (centerLines[1]) headlineLine = centerLines[1];
-    if (centerLines[2]) contactLine = centerLines[2];
+    if (centerLines.length >= 3) contactLine = centerLines.slice(2).join(' · ');
+
+    const parsedContacts: ParsedLatexContact[] = [];
+    const contactChunks = rawCenter
+      .split(/\n/)
+      .slice(2)
+      .join(' ')
+      .split('~')
+      .map((c) => c.trim())
+      .filter((c) => unescapeLatex(c).length > 0);
+
+    for (const chunk of contactChunks) {
+      const label = unescapeLatex(chunk);
+      if (!label) continue;
+      const hrefMatch = chunk.match(/\\href\{([^{}]+)\}/);
+      let href = hrefMatch ? hrefMatch[1].trim() : undefined;
+      if (href && href.includes('@') && !href.startsWith('mailto:') && !href.startsWith('http')) {
+        href = `mailto:${href}`;
+      }
+      if (/\\faPhone/i.test(chunk)) {
+        parsedContacts.push({ kind: 'phone', label, href });
+      } else if (/\\faEnvelope/i.test(chunk) || label.includes('@')) {
+        parsedContacts.push({ kind: 'email', label, href: href || `mailto:${label}` });
+      } else if (/\\faLinkedin/i.test(chunk) || (href && /linkedin\.com/i.test(href))) {
+        parsedContacts.push({ kind: 'linkedin', label, href });
+      } else if (/\\faGithub/i.test(chunk) || (href && /github\.com/i.test(href))) {
+        parsedContacts.push({ kind: 'github', label, href });
+      } else {
+        parsedContacts.push({ kind: href ? 'link' : 'other', label, href });
+      }
+    }
+    if (parsedContacts.length > 0) {
+      contacts = parsedContacts;
+    }
   }
 
-  // Summary parsing
+  // Summary parsing (strip \text{...} and split Core Competencies if present)
   const sumRaw = findSectionBody(sections, ['summary', 'profile', 'about']);
-  const summary = sumRaw
-    ? sumRaw
-        .replace(/\\begin\{justify\}|\\end\{justify\}|\\begin\{samepage\}|\\end\{samepage\}/g, '')
-        .split('\n')
-        .map((l) => unescapeLatex(l))
-        .filter(Boolean)
-        .join(' ') || fallback.summary
-    : fallback.summary;
+  let summary = fallback.summary;
+  let coreCompetencies: string | undefined = fallback.coreCompetencies;
+  if (sumRaw) {
+    const cleanedSum = sumRaw
+      .replace(/\\begin\{justify\}|\\end\{justify\}|\\begin\{samepage\}|\\end\{samepage\}|\\begin\{minipage\}(?:\[[^\]]*\])?\{[^{}]*\}|\\end\{minipage\}/g, '')
+      .replace(/\\noindent\b/g, '');
+    const compSplit = cleanedSum.split(/\\textbf\{Core Competencies:?\}/i);
+    const bioPart = compSplit[0] || '';
+    const parsedBio = bioPart
+      .split('\n')
+      .map((l) => unescapeLatex(l))
+      .filter(Boolean)
+      .join(' ');
+    if (parsedBio) summary = parsedBio;
+    if (compSplit[1]) {
+      const compText = unescapeLatex(compSplit[1]);
+      if (compText) coreCompetencies = compText;
+    }
+  }
 
   // Technical Skills parsing
   const skillRaw = findSectionBody(sections, ['skill', 'competenc']);
@@ -490,25 +770,25 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     if (parsedRows.length > 0) skillRows = parsedRows;
   }
 
-  // Experience parsing
+  // Experience parsing (supports role intro paragraph, nested Stack items, and inline Links)
   const expRaw = findSectionBody(sections, ['experience', 'work', 'career']);
   let experiences = fallback.experiences;
   if (expRaw) {
     const lines = expRaw.split('\n');
     const collected: ParsedLatexExperience[] = [];
     let current: ParsedLatexExperience | null = null;
+    let inItemList = false;
 
     for (let i = 0; i < lines.length; i += 1) {
       const trimmed = lines[i].trim();
       if (!trimmed) continue;
 
       if (trimmed.includes('\\resumeSubheading')) {
-        // Handle multi-line \resumeSubheading by joining up to 3 lines ahead if needed
         const windowStr = lines.slice(i, i + 4).join(' ');
         const args = extractMacroFourArgs(windowStr, 'resumeSubheading');
         if (args) {
           if (current) collected.push(current);
-          // Support both canonical {Role}{Company}{Dates}{Location} and cvFitApi {Role, Company}{Dates}{Location}{}
+          inItemList = false;
           if (args[0].includes(',') && (!args[3] || args[3] === '')) {
             const parts = args[0].split(',');
             current = {
@@ -517,6 +797,8 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
               dates: args[1] || '',
               location: args[2] || '',
               bullets: [],
+              bulletStacks: {},
+              bulletLinks: {},
             };
           } else {
             current = {
@@ -525,10 +807,38 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
               dates: args[2] || '',
               location: args[3] || '',
               bullets: [],
+              bulletStacks: {},
+              bulletLinks: {},
             };
           }
           continue;
         }
+      }
+
+      if (trimmed.includes('\\resumeItemListStart')) {
+        inItemList = true;
+        continue;
+      }
+      if (trimmed.includes('\\resumeItemListEnd')) {
+        inItemList = false;
+        continue;
+      }
+
+      if (current && !inItemList && !trimmed.startsWith('\\') && !trimmed.includes('Key achievements')) {
+        const introLine = unescapeLatex(trimmed);
+        if (introLine.length > 20) {
+          current.roleIntro = current.roleIntro ? `${current.roleIntro} ${introLine}` : introLine;
+          continue;
+        }
+      }
+
+      if (current && /\\item\s*\\textbf\{Stack:/i.test(trimmed)) {
+        const stackVal = unescapeLatex(trimmed.replace(/\\item\s*/i, '')).replace(/^Stack:\s*/i, '').trim();
+        if (stackVal && current.bullets.length > 0) {
+          current.bulletStacks = current.bulletStacks || {};
+          current.bulletStacks[current.bullets.length - 1] = stackVal;
+        }
+        continue;
       }
 
       const items = extractItemsFromBlock(trimmed);
@@ -540,9 +850,17 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
             dates: fallback.experiences[0]?.dates || '',
             location: fallback.experiences[0]?.location || '',
             bullets: [],
+            bulletStacks: {},
+            bulletLinks: {},
           };
         }
-        current.bullets.push(...items);
+        const linkMatch = trimmed.match(/\\href\{(https?:\/\/[^{}]+)\}\{Link\b/i);
+        const idx = current.bullets.length;
+        current.bullets.push(items[0].replace(/\s*Link\s*$/, '').trim());
+        if (linkMatch) {
+          current.bulletLinks = current.bulletLinks || {};
+          current.bulletLinks[idx] = linkMatch[1];
+        }
       }
     }
     if (current) collected.push(current);
@@ -553,7 +871,7 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
 
   const flatBullets = experiences.flatMap((e) => e.bullets).filter(Boolean);
 
-  // Projects parsing
+  // Projects parsing (supports dates, inline Link, and separate bullets)
   const projRaw = findSectionBody(sections, ['project']);
   let projects = fallback.projects;
   if (projRaw) {
@@ -561,23 +879,33 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     const lines = projRaw.split('\n');
     let activeProj: ParsedLatexProject | null = null;
 
-    for (const rawLine of lines) {
-      const trimmed = rawLine.trim();
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
       if (trimmed.includes('\\resumeProjectHeading')) {
-        const args = extractMacroFourArgs(trimmed, 'resumeProjectHeading');
+        const windowStr = lines.slice(i, i + 3).join(' ');
+        const args = extractMacroFourArgs(windowStr, 'resumeProjectHeading');
         if (args) {
           if (activeProj) parsedProjects.push(activeProj);
-          const nameParts = args[0].split('|').map((s) => s.trim());
+          const linkMatch = windowStr.match(/\\href\{(https?:\/\/[^{}]+)\}\{Link\b/i);
+          const nameParts = args[0]
+            .split('|')
+            .map((s) => s.trim())
+            .filter((s) => s.toLowerCase() !== 'link');
           activeProj = {
             name: nameParts[0] || args[0],
-            tech: nameParts[1] || args[1] || undefined,
+            tech: nameParts[1] || undefined,
+            dates: args[1] || undefined,
+            link: linkMatch ? linkMatch[1] : undefined,
             summary: '',
+            bullets: [],
           };
           continue;
         }
       }
       const items = extractItemsFromBlock(trimmed);
       if (items.length > 0 && activeProj) {
+        activeProj.bullets = activeProj.bullets || [];
+        activeProj.bullets.push(items[0]);
         activeProj.summary = activeProj.summary ? `${activeProj.summary} ${items[0]}` : items[0];
       }
     }
@@ -585,7 +913,7 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     if (parsedProjects.length > 0) projects = parsedProjects;
   }
 
-  // Education parsing
+  // Education parsing (supports dates, location, Grade, and Graduation Project)
   const eduRaw = findSectionBody(sections, ['education']);
   let education = fallback.education;
   if (eduRaw) {
@@ -599,9 +927,15 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
           parsedEdu.push({
             title: args[0],
             subtitle: [args[1], rightPart].filter(Boolean).join(' · '),
+            dates: args[1] || undefined,
+            location: args[3] || undefined,
           });
         }
       }
+    }
+    const gradeMatch = eduRaw.match(/Grade:\s*([^\n\\}]+)/i);
+    if (gradeMatch && parsedEdu.length > 0) {
+      parsedEdu[0].grade = unescapeLatex(gradeMatch[1]);
     }
     if (parsedEdu.length > 0) education = parsedEdu;
   }
@@ -617,7 +951,7 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     const nextCerts: string[] = [];
     for (let i = 0; i < rawLines.length; i += 1) {
       const trimmed = rawLines[i].trim();
-      if (!trimmed || /^\\(resumeSubHeadingListStart|resumeSubHeadingListEnd|begin|end)\b/.test(trimmed)) {
+      if (!trimmed || /^\\(resumeSubHeadingListStart|resumeSubHeadingListEnd|begin|end|noindent)\b/.test(trimmed)) {
         continue;
       }
       if (trimmed.includes('\\resumeSubheading')) {
@@ -647,7 +981,7 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     const cleanedLangs = langRaw
       .split('\n')
       .map((l) => unescapeLatex(l))
-      .filter((l) => Boolean(l) && !/^(begin|end|needspace)\b/i.test(l))
+      .filter((l) => Boolean(l) && !/^(begin|end|needspace|noindent)\b/i.test(l))
       .map((l) => l.replace(/^languages\s*:\s*/i, '').trim())
       .filter(Boolean);
     if (cleanedLangs.length > 0) {
@@ -655,11 +989,61 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     }
   }
 
+  // Custom Sections parsing (any \section{...} not matching standard sections)
+  const standardKeys = ['__preamble__', 'summary', 'profile', 'about', 'skill', 'competenc', 'experience', 'work', 'career', 'project', 'education', 'certif', 'language'];
+  const customSections: ParsedLatexCustomSection[] = [];
+  for (const [secKey, secBody] of sections.entries()) {
+    if (standardKeys.some((k) => secKey.includes(k))) continue;
+    const displayTitle = secKey
+      .split(/\s+/)
+      .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+      .join(' ');
+    const items: ParsedLatexCustomItem[] = [];
+    const lines = secBody.split('\n');
+    let activeItem: ParsedLatexCustomItem | null = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (trimmed.includes('\\resumeSubheading')) {
+        const args = extractMacroFourArgs(lines.slice(i, i + 4).join(' '), 'resumeSubheading');
+        if (args) {
+          if (activeItem) items.push(activeItem);
+          activeItem = {
+            title: args[0],
+            right: args[1] || undefined,
+            subtitle: args[2] || undefined,
+            subright: args[3] || undefined,
+            bullets: [],
+          };
+          continue;
+        }
+      }
+      const bullets = extractItemsFromBlock(trimmed);
+      if (bullets.length > 0) {
+        if (!activeItem) activeItem = { bullets: [] };
+        activeItem.bullets.push(...bullets);
+      }
+    }
+    if (activeItem) items.push(activeItem);
+    if (items.length === 0) {
+      const plain = secBody
+        .split('\n')
+        .map((l) => unescapeLatex(l))
+        .filter(Boolean)
+        .join(' ');
+      if (plain) items.push({ bullets: [], text: plain });
+    }
+    if (items.length > 0) {
+      customSections.push({ title: displayTitle, items });
+    }
+  }
+
   return {
     fullName,
     headlineLine,
     contactLine,
+    contacts,
     summary,
+    coreCompetencies,
     skillRows,
     experiences,
     flatBullets: flatBullets.length > 0 ? flatBullets : fallback.flatBullets,
@@ -667,8 +1051,47 @@ export function parseLatexToCv(tex: string, fallback: ParsedLatexCv): ParsedLate
     education,
     certs,
     languages,
+    customSections: customSections.length > 0 ? customSections : fallback.customSections,
     warnings,
   };
+}
+
+export function appendCustomSectionToLatex(
+  tex: string,
+  sectionTitle: string,
+  opts: { subtitle?: string; date?: string; bullets: string[] }
+): string {
+  const titleEsc = escapeLatex(sectionTitle.trim());
+  if (!titleEsc) return tex;
+
+  const inner: string[] = [`\\section{${titleEsc}}`];
+  if (opts.subtitle || opts.date) {
+    inner.push('  \\resumeSubHeadingListStart');
+    inner.push(
+      `    \\resumeSubheading{${escapeLatex(opts.subtitle || titleEsc)}}{${escapeLatex(opts.date || '')}}{}{}`
+    );
+    if (opts.bullets.length > 0) {
+      inner.push('      \\resumeItemListStart');
+      for (const b of opts.bullets.filter((x) => x.trim())) {
+        inner.push(`        \\resumeItem{${escapeLatex(b.trim())}}`);
+      }
+      inner.push('      \\resumeItemListEnd');
+    }
+    inner.push('  \\resumeSubHeadingListEnd');
+  } else if (opts.bullets.length > 0) {
+    inner.push('  \\resumeItemListStart');
+    for (const b of opts.bullets.filter((x) => x.trim())) {
+      inner.push(`    \\resumeItem{${escapeLatex(b.trim())}}`);
+    }
+    inner.push('  \\resumeItemListEnd');
+  }
+
+  const block = wrapKeepTogetherClient(inner, '8pt').join('\n');
+  const endIdx = tex.lastIndexOf('\\end{document}');
+  if (endIdx === -1) {
+    return `${tex.trimEnd()}\n\n${block}\n`;
+  }
+  return `${tex.slice(0, endIdx).trimEnd()}\n\n${block}\n${tex.slice(endIdx)}`;
 }
 
 export function computeLatexLineDiff(

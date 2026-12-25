@@ -85,7 +85,7 @@ export const BrandTopNav: React.FC = () => {
       </div>
 
       <div className="t-topnav-right">
-        {/* Credit Wallet Pill (Mono tabular) */}
+        {/* Thread Wallet Pill (Mono tabular) */}
         <button
           type="button"
           onClick={() => navigateTo('/plans')}
@@ -96,10 +96,10 @@ export const BrandTopNav: React.FC = () => {
             opacity: 1,
             color: creditBalance <= 2 ? 'var(--amber)' : 'var(--chalk)',
           }}
-          title="View Credit Balance & Packs"
+          title="View Thread Balance & Packs"
         >
           <TailoredIcon name="credit" size={14} color="currentColor" />
-          <span>{creditBalance} CR</span>
+          <span>{creditBalance} Threads</span>
         </button>
 
         {/* Notifications Quick Drawer */}

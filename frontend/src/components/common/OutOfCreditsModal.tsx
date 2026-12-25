@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CREDIT_PACKS, useWorkspace, type CreditCurrency } from '../../context/WorkspaceContext';
 import { TailoredIcon } from '../../brand/TailoredIcons';
 
@@ -15,6 +15,15 @@ export const OutOfCreditsModal: React.FC = () => {
   const [selectedPackId, setSelectedPackId] = useState('hunter');
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'wallet' | 'fawry'>('card');
 
+  useEffect(() => {
+    if (!outOfCreditsState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeOutOfCredits();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [outOfCreditsState, closeOutOfCredits]);
+
   if (!outOfCreditsState) return null;
 
   const paidPacks = CREDIT_PACKS.filter((p) => !p.isFree);
@@ -23,27 +32,36 @@ export const OutOfCreditsModal: React.FC = () => {
   return (
     <div className="t-backdrop" onClick={closeOutOfCredits}>
       <div
-        className="t-modal"
+        className="t-atelier-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Top up threads"
         style={{ width: '100%', maxWidth: 740, padding: 34 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
           <div>
-            <span className="t-eyebrow">Credits Exhausted</span>
+            <span className="t-eyebrow">Threads Exhausted</span>
             <h2 style={{ fontSize: 32, marginTop: 6 }}>
               Top up to continue <em>{outOfCreditsState.actionLabel}.</em>
             </h2>
           </div>
-          <button type="button" onClick={closeOutOfCredits} className="t-btn t-btn--ghost t-btn--sm">
-            <TailoredIcon name="close" size={16} />
+          <button
+            type="button"
+            onClick={closeOutOfCredits}
+            className="t-atelier-icon-btn"
+            aria-label="Close"
+            title="Close (Esc)"
+          >
+            <TailoredIcon name="close" size={14} />
           </button>
         </div>
 
         <div className="t-alert t-alert--warn" style={{ marginBottom: 20 }}>
           <div style={{ fontWeight: 600, fontSize: 13.5 }}>Your unsaved edits are preserved safely.</div>
           <div style={{ fontSize: 13, color: 'var(--n700)' }}>
-            Balance: <span className="t-mono">{creditBalance} credits</span> · Action requires{' '}
-            <span className="t-mono">{outOfCreditsState.requiredCredits} credit</span>. Credits never expire.
+            Balance: <span className="t-mono">{creditBalance} threads</span> · Action requires{' '}
+            <span className="t-mono">{outOfCreditsState.requiredCredits} {outOfCreditsState.requiredCredits === 1 ? 'thread' : 'threads'}</span>. Threads never expire.
           </div>
         </div>
 
@@ -108,7 +126,7 @@ export const OutOfCreditsModal: React.FC = () => {
                   {price.label}
                 </div>
                 <div className="t-mono" style={{ fontSize: 12, marginTop: 4 }}>
-                  {pk.credits} credits · {pk.appsEquiv}
+                  {pk.credits} threads · {pk.appsEquiv}
                 </div>
               </button>
             );

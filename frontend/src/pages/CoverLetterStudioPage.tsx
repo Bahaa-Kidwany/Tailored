@@ -15,7 +15,12 @@ import {
 import type { AiProposalItem } from '../components/common/CalmAiCoachSidecar';
 import { SAMPLE_PROFILE } from '../services/profileApi';
 import { cleanCompanyName, cleanTargetJobTitle, CvFitAPI } from '../services/cvFitApi';
-import { CoverLetterAPI, type CoverLetterItem } from '../services/coverLetterApi';
+import {
+  CoverLetterAPI,
+  type CoverLetterItem,
+  type EmailConnectionStatus,
+  type EmailProvider,
+} from '../services/coverLetterApi';
 import { extractEmail, resolveServerJobId, type JobItem } from '../services/jobsApi';
 import { evaluateAllPersonas } from '../utils/fitEngine';
 import {
@@ -249,7 +254,7 @@ export const CoverLetterStudioPage: React.FC = () => {
     const fallbackBody =
       `Dear ${company} Hiring Team,\n\nHaving architected production ML inference pipelines and backend APIs in ${displayJob.parsed_skills.slice(0, 3).join(', ') || 'Python, FastAPI, Docker'
       }, I can contribute immediately to ${company}'s ${role} roadmap.\n\nMost recently at ${activePersona?.experience_highlights[0]?.company || 'Swvl'
-      }, I delivered end-to-end modeling and low-latency API orchestration with measurable throughput gains.\n\nMy tailored 1-page CV is attached for review—I'd welcome the chance to connect.\n\nBest,\n${fullName} · ${phoneDisplay}`;
+      }, I delivered end-to-end modeling and low-latency API orchestration with measurable throughput gains.\n\nMy tailored CV is attached for review—I'd welcome the chance to connect.\n\nBest,\n${fullName} · ${phoneDisplay}`;
     const raw = (activeLetter?.body_markdown || fallbackBody)
       .replace(/\r\n/g, '\n')
       .replace(/^(?:\s*Subject\s*:[^\n]*\n+)+/i, '')
@@ -340,6 +345,23 @@ export const CoverLetterStudioPage: React.FC = () => {
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const [activePreview, setActivePreview] = useState<AtelierPreviewData | null>(null);
 
+  // Live Outbound Email Connection State
+  const [emailConn, setEmailConn] = useState<EmailConnectionStatus | null>(null);
+  const [emailConnLoading, setEmailConnLoading] = useState(true);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [emailEditingCreds, setEmailEditingCreds] = useState(false);
+  const [emailProvider, setEmailProvider] = useState<EmailProvider>('google_oauth');
+  const [emailAddrInput, setEmailAddrInput] = useState('');
+  const [emailDisplayInput, setEmailDisplayInput] = useState('');
+  const [emailPassInput, setEmailPassInput] = useState('');
+  const [emailHostInput, setEmailHostInput] = useState('smtp.gmail.com');
+  const [emailPortInput, setEmailPortInput] = useState('587');
+  const [emailUseTls, setEmailUseTls] = useState(true);
+  const [emailModalError, setEmailModalError] = useState<string | null>(null);
+  const [emailActionBusy, setEmailActionBusy] = useState<'connect' | 'verify' | 'test' | 'disconnect' | null>(null);
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [deleteConfirmLetter, setDeleteConfirmLetter] = useState<CoverLetterItem | null>(null);
+
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editBuffer, setEditBuffer] = useState('');
   const [focusedAnchor, setFocusedAnchor] = useState<{ id: string; label: string } | null>(null);
@@ -349,6 +371,7 @@ export const CoverLetterStudioPage: React.FC = () => {
 
   const headerRef = useRef<HTMLElement>(null);
   const attachWrapRef = useRef<HTMLDivElement>(null);
+  const blankCvWrapRef = useRef<HTMLDivElement>(null);
   const sendWrapRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const blankTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -377,6 +400,9 @@ export const CoverLetterStudioPage: React.FC = () => {
       if (attachWrapRef.current && !attachWrapRef.current.contains(e.target as Node)) {
         setAttachMenuOpen(false);
       }
+      if (blankCvWrapRef.current && !blankCvWrapRef.current.contains(e.target as Node)) {
+        setBlankCvMenuOpen(false);
+      }
       if (sendWrapRef.current && !sendWrapRef.current.contains(e.target as Node)) {
         setSendMenuOpen(false);
       }
@@ -386,7 +412,10 @@ export const CoverLetterStudioPage: React.FC = () => {
         setIdentityMenuOpen(false);
         setBriefPopoverOpen(false);
         setAttachMenuOpen(false);
+        setBlankCvMenuOpen(false);
         setSendMenuOpen(false);
+        setEmailModalOpen(false);
+        setDeleteConfirmLetter(null);
         setActivePreview(null);
         setEditingIdx(null);
         return;
@@ -409,6 +438,39 @@ export const CoverLetterStudioPage: React.FC = () => {
       if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
     };
   }, [isAgentDrawerOpen, setIsAgentDrawerOpen]);
+
+  const refreshEmailConnection = async () => {
+    setEmailConnLoading(true);
+    try {
+      const status = await CoverLetterAPI.getEmailConnection();
+      setEmailConn(status);
+    } catch {
+      setEmailConn(null);
+    } finally {
+      setEmailConnLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshEmailConnection();
+    const onOAuthMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'tailored_email_oauth') {
+        setEmailActionBusy(null);
+        if (event.data.ok) {
+          setEmailModalError(null);
+          setEmailEditingCreds(false);
+          void refreshEmailConnection();
+          pushToast(`Verified and connected ${event.data.email || 'Google'} via OAuth2.`, { variant: 'success' });
+        } else {
+          const msg = event.data.error || 'Google OAuth connection failed.';
+          setEmailModalError(msg);
+          pushToast(msg, { variant: 'error' });
+        }
+      }
+    };
+    window.addEventListener('message', onOAuthMessage);
+    return () => window.removeEventListener('message', onOAuthMessage);
+  }, []);
 
   const matchingJobCv = useMemo(
     () => tailoredDocs.find((d) => d.job_id === displayJob.id) || null,
@@ -931,13 +993,203 @@ export const CoverLetterStudioPage: React.FC = () => {
     pushToast(`Created new tailored letter for ${cleanCompanyName(job.company_name)}.`, { variant: 'success' });
   };
 
-  const handleSendViaGmail = async () => {
+  const applyProviderPreset = (prov: EmailProvider) => {
+    setEmailProvider(prov);
+    setEmailModalError(null);
+    if (prov === 'google_oauth') {
+      return;
+    }
+    if (prov === 'gmail') {
+      setEmailHostInput('smtp.gmail.com');
+      setEmailPortInput('587');
+      setEmailUseTls(true);
+    } else if (prov === 'outlook') {
+      setEmailHostInput('smtp.office365.com');
+      setEmailPortInput('587');
+      setEmailUseTls(true);
+    } else if (prov === 'yahoo') {
+      setEmailHostInput('smtp.mail.yahoo.com');
+      setEmailPortInput('587');
+      setEmailUseTls(true);
+    } else if (prov === 'icloud') {
+      setEmailHostInput('smtp.mail.me.com');
+      setEmailPortInput('587');
+      setEmailUseTls(true);
+    } else {
+      setEmailHostInput('');
+      setEmailPortInput('587');
+      setEmailUseTls(true);
+    }
+  };
+
+  const openEmailConnectionModal = (editCreds = false) => {
+    setIdentityMenuOpen(false);
+    setBriefPopoverOpen(false);
+    setAttachMenuOpen(false);
+    setSendMenuOpen(false);
+    setBlankCvMenuOpen(false);
+    setEmailModalError(null);
+    setEmailEditingCreds(editCreds || !emailConn?.connected);
+    setEmailAddrInput(emailConn?.email_address || myEmail || '');
+    setEmailDisplayInput(emailConn?.display_name || fullName || '');
+    setEmailPassInput('');
+    const prov = ((emailConn?.provider as EmailProvider) || 'google_oauth');
+    setEmailProvider(prov);
+    setEmailHostInput(emailConn?.smtp_host || '');
+    setEmailPortInput(String(emailConn?.smtp_port || 587));
+    setEmailUseTls(emailConn?.use_tls ?? true);
+    setEmailModalOpen(true);
+  };
+
+  const handleStartGoogleOAuth = async () => {
+    setEmailModalError(null);
+    setEmailActionBusy('connect');
+    try {
+      const { auth_url } = await CoverLetterAPI.startGoogleOAuth(window.location.origin);
+      const popup = window.open(auth_url, 'tailored_google_oauth', 'width=520,height=660');
+      if (!popup) {
+        window.location.href = auth_url;
+      }
+    } catch (err) {
+      setEmailActionBusy(null);
+      const msg = err instanceof Error ? err.message : 'Unable to start Google OAuth2.';
+      setEmailModalError(msg);
+      pushToast(msg, { variant: 'error' });
+    }
+  };
+
+  const handleConnectEmail = async () => {
+    setEmailModalError(null);
+    if (!emailAddrInput.trim() || !emailAddrInput.includes('@')) {
+      setEmailModalError('Enter a valid email address.');
+      return;
+    }
+    if (!emailPassInput.trim()) {
+      setEmailModalError('Enter your App Password / SMTP password to verify live.');
+      return;
+    }
+    setEmailActionBusy('connect');
+    try {
+      const status = await CoverLetterAPI.connectEmail({
+        email_address: emailAddrInput.trim(),
+        password: emailPassInput,
+        provider: emailProvider,
+        display_name: emailDisplayInput.trim(),
+        smtp_host: emailHostInput.trim() || undefined,
+        smtp_port: Number(emailPortInput) || 587,
+        use_tls: emailUseTls,
+      });
+      setEmailConn(status);
+      setEmailPassInput('');
+      setEmailEditingCreds(false);
+      pushToast(`Verified and connected ${status.email_address}.`, { variant: 'success' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to verify email credentials.';
+      setEmailModalError(msg);
+      pushToast(msg, { variant: 'error' });
+    } finally {
+      setEmailActionBusy(null);
+    }
+  };
+
+  const handleVerifyEmailNow = async () => {
+    setEmailModalError(null);
+    setEmailActionBusy('verify');
+    try {
+      const status = await CoverLetterAPI.verifyEmailConnection();
+      setEmailConn(status);
+      pushToast(`Live SMTP check passed for ${status.email_address}.`, { variant: 'success' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Live verification failed.';
+      setEmailModalError(msg);
+      await refreshEmailConnection();
+      pushToast(msg, { variant: 'error' });
+    } finally {
+      setEmailActionBusy(null);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    setEmailModalError(null);
+    setEmailActionBusy('test');
+    try {
+      const res = await CoverLetterAPI.sendTestEmail();
+      await refreshEmailConnection();
+      pushToast(`Test email sent to ${res.to_email} (${res.message_id}).`, { variant: 'success' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Test email failed.';
+      setEmailModalError(msg);
+      pushToast(msg, { variant: 'error' });
+    } finally {
+      setEmailActionBusy(null);
+    }
+  };
+
+  const handleDisconnectEmail = async () => {
+    setEmailModalError(null);
+    setEmailActionBusy('disconnect');
+    try {
+      await CoverLetterAPI.disconnectEmail();
+      await refreshEmailConnection();
+      setEmailEditingCreds(true);
+      pushToast('Disconnected outbound email account.', { variant: 'info' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to disconnect email.';
+      setEmailModalError(msg);
+    } finally {
+      setEmailActionBusy(null);
+    }
+  };
+
+  const handleSendDirectEmail = async () => {
+    if (!toEmail.trim() || !toEmail.includes('@')) {
+      setToWarnPulse(true);
+      if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
+      warnTimerRef.current = window.setTimeout(() => setToWarnPulse(false), 1800);
+      toInputRef.current?.focus();
+      pushToast('Add a valid recipient email in the To field.', { variant: 'warn' });
+      return;
+    }
+    if (!emailConn?.connected || !emailConn?.verified) {
+      pushToast('Connect and verify your sending email first.', { variant: 'warn' });
+      openEmailConnectionModal(true);
+      return;
+    }
+    const bodyText = paragraphs.join('\n\n');
+    setSendingEmail(true);
+    try {
+      const res = await CoverLetterAPI.sendCoverLetterEmail({
+        to_email: toEmail.trim(),
+        subject: subjectLine,
+        body_text: bodyText,
+        cc_self: ccSelf,
+        cv_doc_id: selectedCvId !== 'none' && selectedCvId !== 'base' ? selectedCvId : undefined,
+        cover_letter_doc_id: activeLetter?.doc_id,
+        attachment_filename: selectedCvId !== 'none' ? attachedCvLabel : undefined,
+      });
+      await refreshEmailConnection();
+      commitOutreachToWorkspace();
+      pushToast(
+        res.attachment_name
+          ? `Sent from ${res.from_email} to ${res.to_email} with ${res.attachment_name}.`
+          : `Sent from ${res.from_email} to ${res.to_email}.`,
+        { variant: 'success' }
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send email.';
+      pushToast(msg, { variant: 'error' });
+    } finally {
+      setSendingEmail(false);
+    }
+  };
+
+  const handleOpenGmailWebFallback = async () => {
     if (!toEmail.trim()) {
       setToWarnPulse(true);
       if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
       warnTimerRef.current = window.setTimeout(() => setToWarnPulse(false), 1800);
       toInputRef.current?.focus();
-      pushToast('Add a recipient email in the To field to send directly.', { variant: 'warn' });
+      pushToast('Add a recipient email in the To field.', { variant: 'warn' });
       return;
     }
     const bodyText = paragraphs.join('\n\n');
@@ -949,13 +1201,14 @@ export const CoverLetterStudioPage: React.FC = () => {
     }
     const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(toEmail)}&su=${encodeURIComponent(
       subjectLine
-    )}&body=${encodeURIComponent(bodyText)}${ccSelf && myEmail ? `&cc=${encodeURIComponent(myEmail)}` : ''}`;
+    )}&body=${encodeURIComponent(bodyText)}${ccSelf && (emailConn?.email_address || myEmail) ? `&cc=${encodeURIComponent(emailConn?.email_address || myEmail)}` : ''}`;
     window.open(url, '_blank');
     commitOutreachToWorkspace();
+    setSendMenuOpen(false);
     pushToast(
       selectedCvId === 'none'
-        ? 'Opened email compose (no CV attached) & logged Applied.'
-        : `Opened email compose & downloaded ${attachedCvLabel} to attach.`,
+        ? 'Opened Gmail Web compose & logged Applied.'
+        : `Opened Gmail Web compose & downloaded ${attachedCvLabel} to attach.`,
       { variant: 'success' }
     );
   };
@@ -1013,7 +1266,7 @@ export const CoverLetterStudioPage: React.FC = () => {
                 </h2>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', position: 'relative' }}>
+              <div ref={blankCvWrapRef} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', position: 'relative' }}>
                 {(['pitch', 'letter', 'followup'] as const).map((m) => (
                   <button
                     key={m}
@@ -1161,7 +1414,7 @@ export const CoverLetterStudioPage: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                     <span style={{ fontWeight: 600 }}>{attachedScreenshot.name}</span>
                     <span className="t-mono" style={{ fontSize: 10.5, color: 'var(--kraft)' }}>
-                      Screenshot OCR ready
+                      Screenshot attached
                     </span>
                   </div>
                   <button
@@ -1251,7 +1504,7 @@ export const CoverLetterStudioPage: React.FC = () => {
                         }`}
                       onClick={() => setCoverLetterEntryMode(m)}
                     >
-                      {m === 'pitch' ? 'Email Pitch' : m === 'letter' ? 'Formal Letter' : '7-Day Follow-Up'}
+                      {m === 'pitch' ? 'Email Pitch' : m === 'letter' ? 'Formal Letter' : 'Follow-Up'}
                     </button>
                   ))}
                 </div>
@@ -1267,6 +1520,68 @@ export const CoverLetterStudioPage: React.FC = () => {
                       {vm === 'clean' ? 'Clean' : 'Keywords'}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="t-outreach-field-row" style={{ justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+                  <span className="t-outreach-field-label">From</span>
+                  {emailConnLoading ? (
+                    <span style={{ fontSize: 12.5, color: 'var(--n500)' }}>Checking mailbox connection...</span>
+                  ) : emailConn?.connected && emailConn.verified ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                      <span
+                        className="t-dash-tag t-dash-tag--green"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                      >
+                        <span className="t-signal-up" aria-hidden="true" />
+                        <span>
+                          Verified · {emailConn.provider === 'google_oauth' ? 'GOOGLE OAUTH2' : (emailConn.provider || 'smtp').toUpperCase()}
+                        </span>
+                      </span>
+                      <span
+                        className="t-mono"
+                        style={{ fontSize: 12.5, color: 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      >
+                        {emailConn.email_address}
+                      </span>
+                    </div>
+                  ) : emailConn?.connected ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                      <span
+                        className="t-dash-tag"
+                        style={{ background: 'rgba(143, 29, 44, 0.08)', color: 'var(--alarm)', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                      >
+                        <span className="t-signal-down" aria-hidden="true" />
+                        <span>Verification Failed</span>
+                      </span>
+                      <span className="t-mono" style={{ fontSize: 12, color: 'var(--n700)' }}>
+                        {emailConn.email_address}
+                      </span>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        className="t-dash-tag"
+                        style={{ background: 'rgba(227, 154, 27, 0.14)', color: 'var(--ink)' }}
+                      >
+                        Not Connected
+                      </span>
+                      <span style={{ fontSize: 12.5, color: 'var(--n500)' }}>
+                        Connect your email to send directly
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={emailConn?.connected && emailConn.verified ? 't-atelier-btn-tonal' : 't-atelier-btn-primary'}
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => openEmailConnectionModal(!emailConn?.connected || !emailConn.verified)}
+                  >
+                    {emailConn?.connected ? (emailConn.verified ? 'Manage' : 'Fix Connection') : 'Connect Email'}
+                  </button>
                 </div>
               </div>
 
@@ -1385,26 +1700,18 @@ export const CoverLetterStudioPage: React.FC = () => {
                     {editingIdx === idx ? (
                       <div>
                         <textarea
+                          className="t-atelier-inline-input"
                           rows={4}
                           value={editBuffer}
                           onChange={(e) => setEditBuffer(e.target.value)}
                           style={{
-                            width: '100%',
-                            background: 'white',
-                            border: 'none',
-                            borderRadius: '4px 10px 4px 10px',
-                            boxShadow: 'inset 0 0 0 1.5px var(--ink)',
-                            padding: '10px 12px',
-                            fontFamily: 'var(--font-ui)',
                             fontSize: 14.5,
                             lineHeight: 1.58,
-                            color: 'var(--ink)',
-                            outline: 'none',
                             resize: 'vertical',
                           }}
                         />
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 6 }}>
-                          <button type="button" className="t-atelier-btn-ghost" onClick={() => setEditingIdx(null)}>
+                          <button type="button" className="t-atelier-btn-tonal" onClick={() => setEditingIdx(null)}>
                             Cancel
                           </button>
                           <button
@@ -1489,16 +1796,6 @@ export const CoverLetterStudioPage: React.FC = () => {
                           ? 'Baseline Profile PDF · 0 cr'
                           : 'Optional — send pitch without CV'}
                     </span>
-                    {!matchingJobCv && selectedCvId !== 'none' && displayJob.id > 0 && (
-                      <button
-                        type="button"
-                        className="t-atelier-btn-ghost"
-                        style={{ padding: '1px 6px', fontSize: 12, color: 'var(--dye)', fontWeight: 600 }}
-                        onClick={() => openJobInStudio(displayJob)}
-                      >
-                        Tailor New CV ({isJobUnlocked(displayJob.id, 'cv') ? '0 cr' : '1 cr'}) →
-                      </button>
-                    )}
                   </div>
                 </div>
               </div>
@@ -1686,9 +1983,20 @@ export const CoverLetterStudioPage: React.FC = () => {
                   <span>Copy All</span>
                 </button>
 
-                <button type="button" className="t-atelier-btn-primary" onClick={handleSendViaGmail}>
+                <button
+                  type="button"
+                  className="t-atelier-btn-primary"
+                  disabled={sendingEmail}
+                  onClick={handleSendDirectEmail}
+                >
                   <TailoredIcon name="send" size={13} color="var(--ink)" />
-                  <span>{selectedCvId !== 'none' ? 'Send Email + CV' : 'Send Email'}</span>
+                  <span>
+                    {sendingEmail
+                      ? 'Sending...'
+                      : selectedCvId !== 'none'
+                        ? 'Send Email + CV'
+                        : 'Send Email'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1701,7 +2009,14 @@ export const CoverLetterStudioPage: React.FC = () => {
                 </button>
 
                 {sendMenuOpen && (
-                  <div className="t-popover" style={{ bottom: 44, right: 0, top: 'auto', width: 224, padding: 8 }}>
+                  <div className="t-popover" style={{ bottom: 44, right: 0, top: 'auto', width: 244, padding: 8 }}>
+                    <button
+                      type="button"
+                      className="t-atelier-menu-row"
+                      onClick={handleOpenGmailWebFallback}
+                    >
+                      Open in Gmail Web (Fallback)
+                    </button>
                     <button
                       type="button"
                       className="t-atelier-menu-row"
@@ -1735,19 +2050,6 @@ export const CoverLetterStudioPage: React.FC = () => {
                     >
                       Download .txt Letter
                     </button>
-                    {displayJob.url && (
-                      <button
-                        type="button"
-                        className="t-atelier-menu-row"
-                        onClick={() => {
-                          window.open(displayJob.url, '_blank');
-                          setSendMenuOpen(false);
-                        }}
-                      >
-                        <span>Open Job Listing</span>
-                        <TailoredIcon name="external" size={12} />
-                      </button>
-                    )}
                   </div>
                 )}
               </div>
@@ -1889,15 +2191,7 @@ export const CoverLetterStudioPage: React.FC = () => {
                       aria-label={`Delete ${itemCo} letter`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        const remaining = historyLetters.filter((x) => x.doc_id !== item.doc_id);
-                        deleteCoverLetter(item.doc_id);
-                        if (isCurrent) {
-                          if (remaining[0]) {
-                            openHistoryLetter(remaining[0]);
-                          } else {
-                            openNewBlankLetter();
-                          }
-                        }
+                        setDeleteConfirmLetter(item);
                       }}
                     >
                       <TailoredIcon name="trash" size={11} />
@@ -2093,6 +2387,7 @@ export const CoverLetterStudioPage: React.FC = () => {
               <input
                 className="t-atelier-inline-input"
                 style={{ marginBottom: 14 }}
+                placeholder="e.g. Low-latency systems & measurable scale"
                 value={hookFocus}
                 onChange={(e) => setHookFocus(e.target.value)}
               />
@@ -2122,6 +2417,417 @@ export const CoverLetterStudioPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {emailModalOpen && (
+        <div className="t-backdrop" onClick={() => setEmailModalOpen(false)}>
+          <div
+            className="t-atelier-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connect Outbound Email"
+            style={{ width: 540, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
+              <div>
+                <span className="t-eyebrow">Direct Outbound Mail</span>
+                <h3 style={{ fontSize: 22, marginTop: 4, marginBottom: 0 }}>
+                  {emailConn?.connected ? 'Connected Sending Mailbox' : 'Connect Your Email'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="t-atelier-icon-btn"
+                onClick={() => setEmailModalOpen(false)}
+                aria-label="Close"
+                title="Close (Esc)"
+              >
+                <TailoredIcon name="close" size={14} />
+              </button>
+            </div>
+
+            {emailConn?.connected && !emailEditingCreds && (
+              <div
+                style={{
+                  background: 'var(--paper)',
+                  borderRadius: '4px 14px 4px 14px',
+                  padding: 14,
+                  marginBottom: 16,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className={emailConn.verified ? 't-signal-up' : 't-signal-down'} aria-hidden="true" />
+                      <strong className="t-mono" style={{ fontSize: 13.5 }}>{emailConn.email_address}</strong>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--n500)', marginTop: 4 }}>
+                      Provider: {(emailConn.provider || 'smtp').toUpperCase()} · {emailConn.smtp_host}:{emailConn.smtp_port}
+                      {emailConn.last_verified_at
+                        ? ` · Verified ${new Date(emailConn.last_verified_at).toLocaleString()}`
+                        : ''}
+                    </div>
+                  </div>
+                  <span
+                    className={`t-dash-tag ${emailConn.verified ? 't-dash-tag--green' : ''}`}
+                    style={!emailConn.verified ? { background: 'rgba(143, 29, 44, 0.08)', color: 'var(--alarm)' } : undefined}
+                  >
+                    {emailConn.verified ? 'Live Verified' : 'Needs Re-Verification'}
+                  </span>
+                </div>
+
+                {emailConn.last_error && (
+                  <div style={{ marginTop: 10, fontSize: 12, color: 'var(--alarm)' }}>
+                    {emailConn.last_error}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-tonal"
+                    disabled={emailActionBusy !== null}
+                    onClick={handleVerifyEmailNow}
+                  >
+                    {emailActionBusy === 'verify' ? 'Verifying...' : 'Verify Live'}
+                  </button>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-primary"
+                    disabled={emailActionBusy !== null}
+                    onClick={handleSendTestEmail}
+                  >
+                    {emailActionBusy === 'test' ? 'Sending Test...' : 'Send Test Email'}
+                  </button>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-tonal"
+                    onClick={() => setEmailEditingCreds(true)}
+                  >
+                    Update Credentials
+                  </button>
+                  <button
+                    type="button"
+                    className="t-atelier-btn-ghost"
+                    style={{ color: 'var(--alarm)' }}
+                    disabled={emailActionBusy !== null}
+                    onClick={handleDisconnectEmail}
+                  >
+                    Disconnect
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(emailEditingCreds || !emailConn?.connected) && (
+              <div>
+                <div className="t-atelier-popover-label">Connection Method</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  {(
+                    [
+                      { id: 'google_oauth', label: 'Google OAuth2 (Recommended)' },
+                      { id: 'outlook', label: 'Outlook / 365' },
+                      { id: 'yahoo', label: 'Yahoo' },
+                      { id: 'icloud', label: 'iCloud' },
+                      { id: 'custom', label: 'Custom SMTP' },
+                    ] as const
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`t-atelier-popover-chip ${emailProvider === p.id ? 't-atelier-popover-chip--active' : ''}`}
+                      onClick={() => applyProviderPreset(p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                {emailProvider === 'google_oauth' ? (
+                  <div
+                    style={{
+                      background: 'var(--paper)',
+                      borderRadius: '4px 14px 4px 14px',
+                      padding: 16,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink)', marginBottom: 6 }}>
+                      Connect directly with Google — no password required
+                    </div>
+                    <p style={{ fontSize: 12.5, color: 'var(--n700)', lineHeight: 1.5, margin: '0 0 12px' }}>
+                      Sign in on Google&apos;s official consent screen. Tailored only requests send-only access (<code>gmail.send</code>) — it never sees your password or reads your inbox.
+                    </p>
+                    {emailConn?.google_oauth_configured === false && (
+                      <div
+                        style={{
+                          marginBottom: 12,
+                          padding: '9px 11px',
+                          borderRadius: '4px 10px 4px 10px',
+                          background: 'rgba(227, 154, 27, 0.14)',
+                          color: 'var(--ink)',
+                          fontSize: 12,
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        <strong>Server setup needed:</strong> Set <code>GOOGLE_OAUTH_CLIENT_ID</code> and <code>GOOGLE_OAUTH_CLIENT_SECRET</code> in <code>.env</code> and add Redirect URI{' '}
+                        <code className="t-mono">{window.location.origin}/api/v1/cover-letter/email/oauth/google/callback</code> in Google Cloud Console.
+                      </div>
+                    )}
+                    {emailModalError && (
+                      <div
+                        style={{
+                          marginBottom: 12,
+                          padding: '8px 11px',
+                          borderRadius: '4px 10px 4px 10px',
+                          background: 'rgba(143, 29, 44, 0.08)',
+                          color: 'var(--alarm)',
+                          fontSize: 12.5,
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {emailModalError}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                      {emailConn?.connected && (
+                        <button
+                          type="button"
+                          className="t-atelier-btn-tonal"
+                          onClick={() => setEmailEditingCreds(false)}
+                        >
+                          Back
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="t-atelier-btn-primary"
+                        disabled={emailActionBusy === 'connect'}
+                        onClick={handleStartGoogleOAuth}
+                      >
+                        <TailoredIcon name="globe" size={14} color="var(--ink)" />
+                        <span>{emailActionBusy === 'connect' ? 'Waiting for Google...' : 'Continue with Google'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <div>
+                          <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 4 }}>
+                            Email Address *
+                          </label>
+                          <input
+                            className="t-atelier-inline-input"
+                            type="email"
+                            placeholder="you@domain.com"
+                            value={emailAddrInput}
+                            onChange={(e) => setEmailAddrInput(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 4 }}>
+                            Sender Name
+                          </label>
+                          <input
+                            className="t-atelier-inline-input"
+                            placeholder="Your Name"
+                            value={emailDisplayInput}
+                            onChange={(e) => setEmailDisplayInput(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 4 }}>
+                          App Password / SMTP Password *
+                        </label>
+                        <input
+                          className="t-atelier-inline-input"
+                          type="password"
+                          placeholder="Enter SMTP / App Password"
+                          value={emailPassInput}
+                          onChange={(e) => setEmailPassInput(e.target.value)}
+                        />
+                      </div>
+
+                      {emailProvider === 'custom' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: 8 }}>
+                          <div>
+                            <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 4 }}>
+                              SMTP Host *
+                            </label>
+                            <input
+                              className="t-atelier-inline-input"
+                              placeholder="smtp.yourdomain.com"
+                              value={emailHostInput}
+                              onChange={(e) => setEmailHostInput(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="t-atelier-popover-label" style={{ display: 'block', marginBottom: 4 }}>
+                              Port
+                            </label>
+                            <input
+                              className="t-atelier-inline-input"
+                              value={emailPortInput}
+                              onChange={(e) => setEmailPortInput(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {emailModalError && (
+                      <div
+                        style={{
+                          marginTop: 12,
+                          padding: '8px 11px',
+                          borderRadius: '4px 10px 4px 10px',
+                          background: 'rgba(143, 29, 44, 0.08)',
+                          color: 'var(--alarm)',
+                          fontSize: 12.5,
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {emailModalError}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+                      {emailConn?.connected && (
+                        <button
+                          type="button"
+                          className="t-atelier-btn-tonal"
+                          onClick={() => setEmailEditingCreds(false)}
+                        >
+                          Back
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="t-atelier-btn-primary"
+                        disabled={emailActionBusy === 'connect'}
+                        onClick={handleConnectEmail}
+                      >
+                        {emailActionBusy === 'connect' ? 'Verifying Live...' : 'Verify & Connect'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {emailConn?.recent_sent && emailConn.recent_sent.length > 0 && (
+              <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px solid rgba(26, 20, 18, 0.08)' }}>
+                <div className="t-atelier-popover-label" style={{ marginBottom: 8 }}>
+                  Recent Dispatched Emails
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 150, overflowY: 'auto' }}>
+                  {emailConn.recent_sent.slice(0, 5).map((log) => (
+                    <div
+                      key={String(log.id)}
+                      style={{
+                        background: 'var(--paper)',
+                        borderRadius: '4px 10px 4px 10px',
+                        padding: '7px 10px',
+                        fontSize: 12,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, color: 'var(--ink)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          To: {log.to_email}
+                        </div>
+                        <div style={{ color: 'var(--n500)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {log.subject}
+                          {log.attachment_name ? ` · ${log.attachment_name}` : ''}
+                        </div>
+                      </div>
+                      <span
+                        className="t-mono"
+                        style={{
+                          fontSize: 11,
+                          flexShrink: 0,
+                          color: log.status === 'sent' ? 'var(--ink)' : 'var(--alarm)',
+                        }}
+                      >
+                        {log.status === 'sent' ? 'Sent' : 'Failed'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmLetter && (
+        <div className="t-backdrop" onClick={() => setDeleteConfirmLetter(null)}>
+          <div
+            className="t-atelier-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete Cover Letter"
+            style={{ width: 420, padding: 24 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
+              <div>
+                <span className="t-eyebrow">Delete Cover Letter</span>
+                <h3 style={{ fontSize: 20, marginTop: 4, marginBottom: 0 }}>
+                  Delete letter for {cleanCompanyName(deleteConfirmLetter.company_name || 'this role')}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="t-atelier-icon-btn"
+                onClick={() => setDeleteConfirmLetter(null)}
+                aria-label="Close"
+                title="Close (Esc)"
+              >
+                <TailoredIcon name="close" size={14} />
+              </button>
+            </div>
+            <p style={{ fontSize: 13, color: 'var(--n700)', lineHeight: 1.5, margin: '8px 0 18px' }}>
+              This removes the saved draft for <strong>{cleanTargetJobTitle(deleteConfirmLetter.job_title || 'Tailored Outreach')}</strong> from your Cover Letters history.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="t-atelier-btn-tonal"
+                onClick={() => setDeleteConfirmLetter(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="t-atelier-btn-primary"
+                onClick={() => {
+                  const target = deleteConfirmLetter;
+                  const isCurrent = !isBlankMode && activeLetter?.doc_id === target.doc_id;
+                  const remaining = historyLetters.filter((x) => x.doc_id !== target.doc_id);
+                  deleteCoverLetter(target.doc_id);
+                  setDeleteConfirmLetter(null);
+                  if (isCurrent) {
+                    if (remaining[0]) {
+                      openHistoryLetter(remaining[0]);
+                    } else {
+                      openNewBlankLetter();
+                    }
+                  }
+                  pushToast('Deleted cover letter draft.', { variant: 'info' });
+                }}
+              >
+                Delete Letter
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

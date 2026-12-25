@@ -153,7 +153,7 @@ export const DashboardPage: React.FC = () => {
 
           <button type="button" className="t-dash-kpi-pill" onClick={() => navigateTo('/plans')}>
             {creditBalance === 0 && <span className="t-signal-down" aria-hidden="true" />}
-            <span className="t-mono" style={{ fontWeight: 600 }}>{creditBalance} cr</span>
+            <span className="t-mono" style={{ fontWeight: 600 }}>{creditBalance} threads</span>
           </button>
         </div>
       </header>

@@ -27,6 +27,79 @@ export interface GenerateCoverLetterParams {
   tone?: string;
 }
 
+export type EmailProvider = 'google_oauth' | 'gmail' | 'outlook' | 'yahoo' | 'icloud' | 'custom';
+
+export interface SentEmailLogItem {
+  id: string | number;
+  from_email: string;
+  to_email: string;
+  cc_email?: string | null;
+  subject: string;
+  attachment_name?: string | null;
+  provider_message_id?: string;
+  status: string;
+  error_message?: string | null;
+  sent_at?: string | null;
+}
+
+export interface EmailConnectionStatus {
+  connected: boolean;
+  verified: boolean;
+  email_address?: string | null;
+  display_name?: string;
+  provider?: EmailProvider | string | null;
+  smtp_host?: string | null;
+  smtp_port?: number | null;
+  use_tls?: boolean;
+  last_verified_at?: string | null;
+  last_error?: string | null;
+  google_oauth_configured?: boolean;
+  recent_sent: SentEmailLogItem[];
+}
+
+export interface ConnectEmailParams {
+  email_address: string;
+  password: string;
+  provider: EmailProvider;
+  display_name?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  use_tls?: boolean;
+  smtp_username?: string;
+}
+
+export interface SendCoverLetterEmailParams {
+  to_email: string;
+  subject: string;
+  body_text: string;
+  cc_self?: boolean;
+  cv_doc_id?: string;
+  cover_letter_doc_id?: string;
+  attachment_filename?: string;
+  attachment_base64?: string;
+}
+
+export interface SendCoverLetterEmailResult {
+  ok: boolean;
+  message_id: string;
+  from_email: string;
+  to_email: string;
+  cc_email?: string | null;
+  attachment_name?: string | null;
+  sent_at: string;
+}
+
+async function parseErrorDetail(res: Response): Promise<string> {
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === 'string') return data.detail;
+    if (typeof data?.message === 'string') return data.message;
+  } catch {
+    // ignore JSON parse error
+  }
+  return `Request failed (HTTP ${res.status})`;
+}
+
 export const CoverLetterAPI = {
   async generateCoverLetter(params: GenerateCoverLetterParams): Promise<{ coverLetter: CoverLetterItem; isOffline: boolean }> {
     try {
@@ -89,6 +162,63 @@ Candidate`;
     } catch {
       return { coverLetters: [], isOffline: true };
     }
+  },
+
+  async getEmailConnection(): Promise<EmailConnectionStatus> {
+    const res = await apiFetchRaw('/cover-letter/email/connection');
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async connectEmail(params: ConnectEmailParams): Promise<EmailConnectionStatus> {
+    const res = await apiFetchRaw('/cover-letter/email/connect', {
+      method: 'POST',
+      body: params,
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async verifyEmailConnection(): Promise<EmailConnectionStatus> {
+    const res = await apiFetchRaw('/cover-letter/email/verify', {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async sendTestEmail(): Promise<{ ok: boolean; message_id: string; from_email: string; to_email: string; sent_at: string }> {
+    const res = await apiFetchRaw('/cover-letter/email/test', {
+      method: 'POST',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async disconnectEmail(): Promise<{ ok: boolean }> {
+    const res = await apiFetchRaw('/cover-letter/email/connection', {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async startGoogleOAuth(returnOrigin: string): Promise<{ auth_url: string; redirect_uri: string }> {
+    const res = await apiFetchRaw(
+      `/cover-letter/email/oauth/google/start?return_origin=${encodeURIComponent(returnOrigin)}`
+    );
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
+  },
+
+  async sendCoverLetterEmail(params: SendCoverLetterEmailParams): Promise<SendCoverLetterEmailResult> {
+    const res = await apiFetchRaw('/cover-letter/email/send', {
+      method: 'POST',
+      body: params,
+      featureKey: 'studio.cl.send',
+    });
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
+    return res.json();
   },
 };
 

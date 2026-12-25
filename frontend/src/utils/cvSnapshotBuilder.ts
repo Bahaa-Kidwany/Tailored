@@ -1,5 +1,4 @@
 import {
-  cleanCompanyName,
   cleanTargetJobTitle,
   stripLeadingRoleFromBioClient,
   type CvFitDetail,
@@ -54,10 +53,7 @@ export function buildParsedCvSnapshot(params: BuildCvSnapshotParams): ParsedLate
   const bullets = diffBullets.length > 0 ? diffBullets : baseBullets;
 
   const skillBuckets = persona?.skills_and_tools;
-  const parsedSkills = docDetail?.parsed_skills || docSummary?.parsed_skills || [];
-  const mergedCore = Array.from(
-    new Set([...(skillBuckets?.core_skills || []), ...parsedSkills].filter(Boolean))
-  );
+  const mergedCore = Array.from(new Set((skillBuckets?.core_skills || []).filter(Boolean)));
 
   const skillRows = skillBuckets
     ? [
@@ -93,20 +89,26 @@ export function buildParsedCvSnapshot(params: BuildCvSnapshotParams): ParsedLate
     };
   });
 
-  const targetTitle =
-    docDetail?.job_title || docSummary?.job_title
-      ? cleanTargetJobTitle(docDetail?.job_title || docSummary?.job_title)
-      : persona?.target_title || 'Candidate';
-  const targetCo =
-    docDetail?.company_name || docSummary?.company_name
-      ? ` · Targeted for ${cleanCompanyName(docDetail?.company_name || docSummary?.company_name)}`
-      : '';
+  // Zero-fabrication: keep candidate's verified persona title unless backed by saved doc/profile
+  const targetTitle = persona?.target_title || cleanTargetJobTitle(docDetail?.job_title || docSummary?.job_title);
+
+  const linkedinUrl = profile.personal_info.links.linkedin || 'https://linkedin.com/in/candidate';
+  const linkedinLabel = linkedinUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  const githubUrl = profile.personal_info.links.github || 'https://github.com/candidate';
+  const githubLabel = githubUrl.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  const emailAddr = profile.personal_info.primary_email || '';
 
   const fallback: ParsedLatexCv = {
-    fullName: profile.personal_info.full_name,
-    headlineLine: `${targetTitle}${targetCo} · ${locationLabel}`,
-    contactLine: `${phoneDisplay} · ${profile.personal_info.primary_email} · ${(profile.personal_info.links.linkedin || 'linkedin.com/in/candidate').replace('https://', '')} · ${(profile.personal_info.links.github || 'github.com/candidate').replace('https://', '')}`,
-    summary: summaryText,
+    fullName: `${profile.personal_info.full_name} | ${targetTitle}`,
+    headlineLine: locationLabel,
+    contactLine: `${phoneDisplay} · ${emailAddr} · ${linkedinLabel} · ${githubLabel}`,
+    contacts: [
+      { kind: 'phone', label: phoneDisplay.replace(/\s+/g, '') },
+      ...(emailAddr ? [{ kind: 'email' as const, label: emailAddr, href: `mailto:${emailAddr}` }] : []),
+      { kind: 'linkedin', label: linkedinLabel, href: linkedinUrl },
+      { kind: 'github', label: githubLabel, href: githubUrl },
+    ],
+    summary: `${targetTitle} ${summaryText}`,
     skillRows,
     experiences: mappedExps,
     flatBullets: bullets,
@@ -118,6 +120,9 @@ export function buildParsedCvSnapshot(params: BuildCvSnapshotParams): ParsedLate
     education: (profile.education || []).map((ed) => ({
       title: ed.degree,
       subtitle: `${ed.institution}${ed.graduation_year ? ` · ${ed.graduation_year}` : ''}`,
+      dates: ed.graduation_year ? String(ed.graduation_year) : undefined,
+      location: locationLabel,
+      grade: ed.grade_or_gpa || undefined,
     })),
     certs: (persona?.certifications || [])
       .slice(0, 2)
@@ -125,6 +130,21 @@ export function buildParsedCvSnapshot(params: BuildCvSnapshotParams): ParsedLate
     languages: (profile.languages || [])
       .map((l) => `${l.language} (${l.proficiency})`)
       .join(', '),
+    customSections: (profile.custom_sections || []).map((cs) => ({
+      title: cs.section_title,
+      items:
+        cs.items && cs.items.length > 0
+          ? cs.items.map((it) => ({
+              title: it.title,
+              right: it.date,
+              subtitle: it.subtitle,
+              subright: it.location_or_link,
+              bullets: it.bullet_points || (it.description ? [it.description] : []),
+            }))
+          : cs.content_text
+            ? [{ bullets: cs.content_text.split('\n').filter((x) => x.trim()) }]
+            : [],
+    })),
     warnings: [],
   };
 

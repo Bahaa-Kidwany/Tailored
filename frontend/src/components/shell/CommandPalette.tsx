@@ -40,7 +40,7 @@ export const CommandPalette: React.FC = () => {
     { label: 'Go to Cover Letter Studio', group: 'Navigate', onRun: () => navigateTo('/cover-letters') },
     { label: 'Go to Application Pipeline', group: 'Navigate', onRun: () => navigateTo('/pipeline') },
     { label: 'Go to Master Profile', group: 'Navigate', onRun: () => navigateTo('/profile') },
-    { label: 'Go to Plans & Credit Packs', group: 'Navigate', onRun: () => navigateTo('/plans') },
+    { label: 'Go to Plans & Thread Packs', group: 'Navigate', onRun: () => navigateTo('/plans') },
     { label: 'Go to Account & Security', group: 'Navigate', onRun: () => navigateTo('/account') },
     { label: 'Go to Notifications Inbox', group: 'Navigate', onRun: () => navigateTo('/notifications') },
     { label: 'Run Live Radar Sweep (Free)', group: 'Action', onRun: () => runLiveSweep() },

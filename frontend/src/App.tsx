@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
 import { AtelierSidebar } from './components/shell/AtelierSidebar';
 import { IdentityDrawer } from './components/shell/IdentityDrawer';
@@ -55,32 +55,17 @@ const WORKSPACE_SHELL_PREFIXES = [
 ];
 
 const AppRouter: React.FC = () => {
-  const { currentPath, isAuthenticated, defaultHomeRoute, navigateTo } = useWorkspace();
+  const { currentPath } = useWorkspace();
   const clean = currentPath.length > 1 ? currentPath.replace(/\/+$/, '') : currentPath;
 
-  useEffect(() => {
-    if (clean === '/' && isAuthenticated) {
-      navigateTo(defaultHomeRoute);
-    }
-  }, [clean, isAuthenticated, defaultHomeRoute, navigateTo]);
-
   const showWorkspaceShell =
-    (clean === '/' && isAuthenticated) ||
     WORKSPACE_SHELL_PREFIXES.some(
       (prefix) => clean === prefix || clean.startsWith(`${prefix}/`)
     );
-  const isDarkStudioRoute =
-    (clean === '/' && isAuthenticated) ||
-    clean === '/dashboard' ||
-    clean === '/radar' ||
-    clean === '/interest' ||
-    clean === '/studio' ||
-    clean === '/cvs' ||
-    clean === '/cover-letters' ||
-    clean === '/pipeline';
+  const isDarkStudioRoute = showWorkspaceShell;
 
   const renderPage = () => {
-    if (clean === '/') return isAuthenticated ? <DashboardPage /> : <LandingPage />;
+    if (clean === '/') return <LandingPage />;
     if (clean === '/explore') return <GuestExplorePage />;
     if (clean === '/login') return <AuthPage initialMode="signin" />;
     if (clean === '/register') return <AuthPage initialMode="signup" />;
@@ -138,12 +123,19 @@ const AppRouter: React.FC = () => {
   );
 };
 
+const AppWithBoundary: React.FC = () => {
+  const { currentPath } = useWorkspace();
+  return (
+    <ServerErrorBoundary resetKey={currentPath}>
+      <AppRouter />
+    </ServerErrorBoundary>
+  );
+};
+
 export function App() {
   return (
     <WorkspaceProvider>
-      <ServerErrorBoundary>
-        <AppRouter />
-      </ServerErrorBoundary>
+      <AppWithBoundary />
     </WorkspaceProvider>
   );
 }

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CREDIT_PACKS, useWorkspace, type CreditPackOption } from '../context/WorkspaceContext';
+import { AtelierFrenchCurveBackdrop } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { BillingAPI } from '../services/billingApi';
 
@@ -44,16 +45,29 @@ export const PlansAndCreditsPage: React.FC = () => {
   };
 
   return (
-    <div className="t-page-fluid">
-      {/* 1. Credit Wallet Hero Banner */}
+    <div className="t-dash-shell">
+      <header className="t-dash-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <h1 style={{ fontSize: 21, lineHeight: 1.15, color: 'var(--paper)', margin: 0 }}>
+            Plans &amp; Threads
+          </h1>
+          <span className="t-dash-kpi-pill" style={{ cursor: 'default' }}>
+            <TailoredIcon name="credit" size={13} color="var(--kraft)" />
+            <span className="t-mono" style={{ fontWeight: 600 }}>{creditBalance} threads</span>
+          </span>
+        </div>
+        <span className="t-mono" style={{ fontSize: 11, color: 'var(--n300)' }}>
+          Pay-As-You-Go · Threads Never Expire
+        </span>
+      </header>
+
+      <div className="t-atelier-stage">
+        <AtelierFrenchCurveBackdrop />
+        <div className="t-atelier-container" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* 1. Thread Wallet Hero Banner */}
       <section
-        className="t-card"
+        className="t-atelier-card--dark"
         style={{
-          background: 'var(--ink)',
-          color: 'var(--chalk)',
-          borderColor: 'var(--ink)',
-          padding: '26px 30px',
-          marginBottom: 24,
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -63,14 +77,14 @@ export const PlansAndCreditsPage: React.FC = () => {
       >
         <div>
           <span className="t-mono" style={{ fontSize: 11, color: 'var(--kraft)', letterSpacing: '0.12em' }}>
-            PAY-AS-YOU-GO WALLET · CREDITS NEVER EXPIRE
+            PAY-AS-YOU-GO WALLET · THREADS NEVER EXPIRE
           </span>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginTop: 6 }}>
             <span style={{ fontFamily: 'var(--font-voice)', fontSize: 48, fontWeight: 600, color: 'var(--chalk)' }}>
               {creditBalance}
             </span>
             <span className="t-mono" style={{ fontSize: 14, color: 'var(--n300)' }}>
-              AVAILABLE CREDITS (~{Math.max(1, Math.floor(creditBalance / 2))} full job applications)
+              AVAILABLE THREADS (~{Math.max(1, Math.floor(creditBalance / 2))} full job applications)
             </span>
           </div>
         </div>
@@ -86,9 +100,9 @@ export const PlansAndCreditsPage: React.FC = () => {
               value={lowBalanceThreshold}
               onChange={(e) => setLowBalanceThreshold(Number(e.target.value))}
             >
-              <option value={1}>Below 1 credit</option>
-              <option value={3}>Below 3 credits</option>
-              <option value={5}>Below 5 credits</option>
+              <option value={1}>Below 1 thread</option>
+              <option value={3}>Below 3 threads</option>
+              <option value={5}>Below 5 threads</option>
             </select>
           </div>
 
@@ -119,27 +133,26 @@ export const PlansAndCreditsPage: React.FC = () => {
         </div>
       </section>
 
-      {/* 2. Top-Up Credit Packs */}
-      <h2 style={{ fontSize: 24, marginBottom: 14 }}>Purchase Non-Expiring Credit Packs</h2>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 14, marginBottom: 28 }}>
-        {CREDIT_PACKS.map((pack) => {
-          const price = pack.prices[creditCurrency];
-          const isPopular = pack.popular;
-          return (
-            <div
-              key={pack.id}
-              className="t-card"
-              style={{
-                background: isPopular ? 'var(--ink)' : 'var(--paper)',
-                color: isPopular ? 'var(--chalk)' : 'var(--ink)',
-                borderColor: isPopular ? 'var(--ink)' : 'var(--n300)',
-                padding: '22px 20px',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                gap: 14,
-              }}
-            >
+      {/* 2. Top-Up Thread Packs */}
+      <div>
+        <h2 style={{ fontSize: 22, color: 'var(--paper)', marginBottom: 14 }}>Purchase Non-Expiring Thread Packs</h2>
+        <div className="t-atelier-grid-4">
+          {CREDIT_PACKS.map((pack) => {
+            const price = pack.prices[creditCurrency];
+            const isPopular = pack.popular;
+            return (
+              <div
+                key={pack.id}
+                className={isPopular ? 't-atelier-card--dark' : 't-atelier-card'}
+                style={{
+                  padding: '22px 20px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: 14,
+                  border: isPopular ? '1px solid rgba(233, 69, 63, 0.5)' : undefined,
+                }}
+              >
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span className="t-label" style={{ color: isPopular ? 'var(--kraft)' : 'var(--n500)' }}>
@@ -155,7 +168,7 @@ export const PlansAndCreditsPage: React.FC = () => {
                   {price.label}
                 </div>
                 <div className="t-mono" style={{ fontSize: 12, marginTop: 4 }}>
-                  {pack.credits} credits · {price.perCredit}
+                  {pack.credits} threads · {price.perCredit}
                 </div>
                 <div style={{ fontSize: 13, color: isPopular ? 'var(--n300)' : 'var(--n500)', marginTop: 6 }}>
                   {pack.appsEquiv}
@@ -168,7 +181,7 @@ export const PlansAndCreditsPage: React.FC = () => {
               ) : (
                 <button
                   type="button"
-                  className={`t-btn t-btn--sm ${isPopular ? 't-btn--primary' : 't-btn--ink'}`}
+                  className={isPopular ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                   onClick={() => setCheckoutPack(pack)}
                 >
                   Select {pack.name}
@@ -177,41 +190,42 @@ export const PlansAndCreditsPage: React.FC = () => {
             </div>
           );
         })}
+        </div>
       </div>
 
       {/* 3. Action Cost Schedule */}
-      <section className="t-card" style={{ padding: '20px 24px', marginBottom: 24 }}>
-        <div className="t-label" style={{ marginBottom: 10 }}>What Costs Credits vs What Is Always Free</div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+      <section className="t-atelier-card">
+        <div className="t-label" style={{ marginBottom: 10 }}>What Costs Threads vs What Is Always Free</div>
+        <div className="t-atelier-grid-4">
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Job Radar & 9-Pillar Audit</div>
-            <div className="t-mono" style={{ fontSize: 12, color: 'var(--green)' }}>0 Credits · Always Free</div>
+            <div className="t-mono" style={{ fontSize: 12, color: 'var(--green)' }}>0 Threads · Always Free</div>
           </div>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Generate Tailored CV</div>
-            <div className="t-mono" style={{ fontSize: 12 }}>1 Credit / Target Role</div>
+            <div className="t-mono" style={{ fontSize: 12 }}>1 Thread / Target Role</div>
           </div>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Chat Refinements & Re-PDF</div>
-            <div className="t-mono" style={{ fontSize: 12, color: 'var(--green)' }}>0 Credits (Unlocked Forever)</div>
+            <div className="t-mono" style={{ fontSize: 12, color: 'var(--green)' }}>0 Threads (Unlocked Forever)</div>
           </div>
           <div>
             <div style={{ fontWeight: 600, fontSize: 14 }}>Generate Cover Letter</div>
-            <div className="t-mono" style={{ fontSize: 12 }}>1 Credit / Target Role</div>
+            <div className="t-mono" style={{ fontSize: 12 }}>1 Thread / Target Role</div>
           </div>
         </div>
       </section>
 
       {/* 4. Transparent Usage Ledger */}
-      <section className="t-card--flat" style={{ background: 'var(--paper)', padding: '20px 24px' }}>
-        <div className="t-label" style={{ marginBottom: 12 }}>Credit Ledger & Receipt History</div>
+      <section className="t-atelier-card">
+        <div className="t-label" style={{ marginBottom: 12 }}>Thread Ledger & Receipt History</div>
         <table className="t-table">
           <thead>
             <tr>
               <th>Date</th>
               <th>Action</th>
               <th>Target Role / Pack</th>
-              <th>Credits</th>
+              <th>Threads</th>
               <th>Balance After</th>
               <th>Receipt</th>
             </tr>
@@ -230,7 +244,7 @@ export const PlansAndCreditsPage: React.FC = () => {
                   {row.orderId ? (
                     <button
                       type="button"
-                      className="t-btn t-btn--outline t-btn--sm"
+                      className="t-atelier-btn-tonal"
                       disabled={downloadingOrderId === row.orderId}
                       onClick={() => void handleDownloadInvoice(row.orderId!)}
                     >
@@ -255,14 +269,14 @@ export const PlansAndCreditsPage: React.FC = () => {
                 <span className="t-eyebrow">Fast Wallet Top-Up</span>
                 <h3 style={{ fontSize: 22, marginTop: 4 }}>{checkoutPack.name} Pack</h3>
               </div>
-              <button type="button" className="t-btn t-btn--ghost t-btn--sm" onClick={() => setCheckoutPack(null)}>
-                <TailoredIcon name="close" size={16} />
+              <button type="button" className="t-atelier-icon-btn" aria-label="Close" onClick={() => setCheckoutPack(null)}>
+                <TailoredIcon name="close" size={14} />
               </button>
             </div>
 
-            <div className="t-card--flat" style={{ padding: 16, background: 'var(--chalk)' }}>
+            <div className="t-vault-subcard">
               <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
-                <span>{checkoutPack.credits} Tailored Credits</span>
+                <span>{checkoutPack.credits} Tailored Threads</span>
                 <span>{checkoutPack.prices[creditCurrency].label}</span>
               </div>
               <div className="t-mono" style={{ fontSize: 11, color: 'var(--n500)', marginTop: 4 }}>
@@ -291,12 +305,14 @@ export const PlansAndCreditsPage: React.FC = () => {
               </div>
             </div>
 
-            <button type="button" className="t-btn t-btn--primary t-btn--lg" onClick={completeCheckout}>
+            <button type="button" className="t-atelier-btn-primary" style={{ justifyContent: 'center' }} onClick={completeCheckout}>
               Complete Purchase · {checkoutPack.prices[creditCurrency].label}
             </button>
           </aside>
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };

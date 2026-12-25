@@ -27,6 +27,23 @@ export function buildWorkspaceCoachReply(ctx: CoachWorkspaceContext): AiChatMess
   const role = cleanTargetJobTitle(ctx.activeJob.title);
   const now = Date.now();
 
+  // 0. CV Template Conventions & Custom Sections awareness
+  if (
+    /\b(add\s+(?:a\s+)?(?:new\s+)?section|custom\s+section|publications\s+section|awards\s+section|layout|spacing|font|overflow|page\s*break|split\s+across\s+pages|icons?)\b/i.test(
+      q
+    ) &&
+    ctx.surface === 'cv'
+  ) {
+    return {
+      id: `ws_conv_${now}`,
+      role: 'assistant',
+      text:
+        'Your CV follows the exact cv(1)(1).tex layout, spacing, Computer Modern serif font, and FontAwesome 5 icons (\\faPhone, \\faEnvelope, \\faLinkedin, \\faGithub, \\faLink). ' +
+        'The Profile paragraph is unwrapped from \\text{...} so it never overflows, and every section is guarded with \\begin{minipage}{\\textwidth} so headers never split across pages. ' +
+        'Click "+ Add Section" in the top bar (or Custom Sections in Master Profile) to add any new section.',
+    };
+  }
+
   // 1. Cross-page action request: Pipeline mark applied / add / stage change / draft follow-up
   if (
     (/\b(mark|move|set|add|track)\b/.test(q) && /\b(pipeline|applied|interview|saved)\b/.test(q)) ||

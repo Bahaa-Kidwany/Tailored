@@ -21,7 +21,7 @@ const PRIMARY_ROUTES: SidebarNavItem[] = [
 
 const ACCOUNT_ROUTES: SidebarNavItem[] = [
   { path: '/profile', label: 'Master Profile', arLabel: 'الملف الرئيسي', icon: 'profile' },
-  { path: '/plans', label: 'Plans & Credits', arLabel: 'الرصيد والخطط', icon: 'credit' },
+  { path: '/plans', label: 'Plans & Threads', arLabel: 'الخيوط والخطط', icon: 'credit' },
   { path: '/account', label: 'Account & Security', arLabel: 'الحساب والأمان', icon: 'settings' },
 ];
 
@@ -31,7 +31,6 @@ export const AtelierSidebar: React.FC = () => {
   const {
     currentPath,
     navigateTo,
-    defaultHomeRoute,
     currentProfile,
     activePersonaId,
     activeRegionalPhone,
@@ -138,9 +137,9 @@ export const AtelierSidebar: React.FC = () => {
         <button
           type="button"
           className="t-sidebar-logo-btn"
-          onClick={() => navigateTo(defaultHomeRoute)}
-          title="Return to Workspace Home"
-          aria-label="Tailored home"
+          onClick={() => navigateTo('/')}
+          title="Return to Landing Page"
+          aria-label="Tailored landing page"
         >
           <BrandLockup
             variant={collapsed ? 'symbol' : 'horizontal'}
@@ -242,7 +241,7 @@ export const AtelierSidebar: React.FC = () => {
                 title={
                   collapsed
                     ? isPlans
-                      ? `${label} (${creditBalance} cr)`
+                      ? `${label} (${creditBalance} threads)`
                       : label
                     : undefined
                 }
@@ -267,7 +266,7 @@ export const AtelierSidebar: React.FC = () => {
                     }}
                   >
                     {creditBalance === 0 && <span className="t-signal-down" aria-hidden="true" />}
-                    <span>{creditBalance} cr</span>
+                    <span>{creditBalance} th</span>
                   </span>
                 )}
               </button>

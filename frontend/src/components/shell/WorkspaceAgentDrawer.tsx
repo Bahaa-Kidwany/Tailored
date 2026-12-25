@@ -17,6 +17,7 @@ import {
 } from '../../services/agentApi';
 import { getAccessToken } from '../../services/apiClient';
 import { buildWorkspaceCoachReply } from '../../utils/workspaceCoachEngine';
+import { recordUserPromptMemories } from '../../utils/userMemoryStore';
 import { SAMPLE_PROFILE } from '../../services/profileApi';
 
 const THREAD_STORAGE_KEY = 'tailored_active_coach_thread_id_v1';
@@ -45,7 +46,7 @@ function getRouteContextTitle(path: string): string {
   if (clean === '/cover-letters') return 'Cover Letters';
   if (clean === '/pipeline' || clean.startsWith('/pipeline/')) return 'Pipeline CRM';
   if (clean === '/profile') return 'Master Profile';
-  if (clean === '/plans') return 'Plans & Credits';
+  if (clean === '/plans') return 'Plans & Threads';
   if (clean === '/account') return 'Account & Memory';
   if (clean === '/notifications') return 'Notifications';
   return 'Workspace';
@@ -337,6 +338,13 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     const effJobId = coachPageBridge?.jobId || activeStudioJob?.server_id || String(activeStudioJob?.id || '');
     const effDocId = coachPageBridge?.docId;
     const effAnchor = coachPageBridge?.focusedAnchor || null;
+
+    const captured = recordUserPromptMemories(prompt, `chat:${effSurface}:${userMsg.id}`);
+    if (captured.length > 0) {
+      pushToast(`Saved ${captured.length} career fact${captured.length > 1 ? 's' : ''} to AI Memory.`, {
+        variant: 'success',
+      });
+    }
 
     if (getAccessToken()) {
       const assistantId = `wsa_${Date.now()}`;

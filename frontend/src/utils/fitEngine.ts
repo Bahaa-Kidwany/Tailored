@@ -42,7 +42,7 @@ const SKILL_ALIASES: Record<string, string[]> = {
 };
 
 function collectPersonaSkills(persona: CareerPersona): string[] {
-  const s = persona.skills_and_tools;
+  const s = persona?.skills_and_tools || ({} as CareerPersona['skills_and_tools']);
   return [
     ...(s.core_skills || []),
     ...(s.programming_languages || []),
@@ -264,10 +264,34 @@ export function evaluateAllPersonas(
   job: JobItem,
   profile: UserProfilePayload
 ): { best: JobFitAnalysis; all: JobFitAnalysis[] } {
-  const list = profile.career_personas.map((p) => computeNinePillarFit(job, p, profile));
+  const personas = profile?.career_personas || [];
+  const list = personas.map((p) => computeNinePillarFit(job, p, profile));
   list.sort((a, b) => b.overallScore - a.overallScore);
+  if (list.length > 0) {
+    return {
+      best: list[0],
+      all: list,
+    };
+  }
+  const fallbackScore = typeof job?.fit_score === 'number' && job.fit_score > 0 ? Math.round(job.fit_score * 10) / 10 : 0;
+  const fallbackTier: 'strong' | 'partial' | 'low' =
+    fallbackScore >= 75 ? 'strong' : fallbackScore >= 50 ? 'partial' : 'low';
+  const fallbackTierLabel =
+    fallbackTier === 'strong' ? 'Strong Fit' : fallbackTier === 'partial' ? 'Partial Fit' : 'Setup Needed';
+  const fallbackBest: JobFitAnalysis = {
+    overallScore: fallbackScore,
+    tier: fallbackTier,
+    tierLabel: fallbackTierLabel,
+    personaId: 'default',
+    personaTitle: 'Master Profile',
+    whyMatched: 'Add a career persona in Master Profile to unlock personalized 9-pillar job matching.',
+    matchedSkills: [],
+    missingSkills: job?.parsed_skills || [],
+    pillars: [],
+    tailoringOpportunities: [],
+  };
   return {
-    best: list[0],
-    all: list,
+    best: fallbackBest,
+    all: [],
   };
 }

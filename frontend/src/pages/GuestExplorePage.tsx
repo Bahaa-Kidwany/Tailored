@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
-import { BrandLockup, FitDial, EmptyState } from '../brand/BrandElements';
+import { AtelierFrenchCurveBackdrop, BrandLockup, FitDial, EmptyState } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { computeNinePillarFit } from '../utils/fitEngine';
@@ -19,8 +19,6 @@ export const GuestExplorePage: React.FC = () => {
     isAuthenticated,
     currentSearch,
     setPendingIntent,
-    saveProfile,
-    currentProfile,
     pushToast,
     dir,
   } = useWorkspace();
@@ -107,50 +105,70 @@ export const GuestExplorePage: React.FC = () => {
   };
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--chalk)' }}>
+    <div className="t-dash-shell" style={{ height: '100vh', minHeight: 0, overflow: 'hidden' }}>
       {/* Guest Header */}
-      <header className="t-topnav">
-        <div className="t-topnav-left">
+      <header className="t-studio-bar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <button
             type="button"
             onClick={() => navigateTo('/')}
-            style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0 }}
+            aria-label="Tailored Command Center"
+            style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
           >
             <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
           </button>
-          <div className="t-topnav-divider" />
-          <span className="t-mono" style={{ fontSize: 11.5, opacity: 0.85 }}>
+          <span className="t-mono" style={{ fontSize: 11.5, color: 'var(--kraft)' }}>
             Guest Preview · Sample AI Track Benchmark
           </span>
         </div>
 
-        <div className="t-topnav-right">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <input
             ref={cvInputRef}
             type="file"
-            accept=".tex,.pdf,.docx"
+            accept=".tex,.pdf,.docx,.txt"
             style={{ display: 'none' }}
             onChange={async (e) => {
               const f = e.target.files?.[0];
               if (!f) return;
+              const isPlainTextCv = /\.(tex|txt)$/i.test(f.name);
+              if (!isPlainTextCv) {
+                setPendingIntent({
+                  type: 'cv_upload',
+                  jobId: activeJob?.id,
+                  label: `Import ${f.name}`,
+                });
+                pushToast(
+                  'Direct parsing supports .tex/.txt — sign up to complete your PDF/DOCX profile in Onboarding.',
+                  { variant: 'info' }
+                );
+                navigateTo('/register');
+                return;
+              }
               const txt = await f.text();
               const parsed = await ProfileAPI.parseLatex(txt);
-              if (parsed.success && parsed.profile && currentProfile?.profile) {
-                await saveProfile({ ...currentProfile.profile, ...parsed.profile });
-              }
-              setPendingIntent({ type: 'cv_upload', jobId: activeJob?.id, label: `Parsed ${f.name}` });
-              pushToast(`Parsed ${f.name} — sign up to compute your personal 9-pillar score.`);
+              setPendingIntent({
+                type: 'cv_upload',
+                jobId: activeJob?.id,
+                label: `Parsed ${f.name}`,
+                parsedProfile: parsed.success ? parsed.profile : undefined,
+              });
+              pushToast(
+                parsed.success
+                  ? `Parsed ${f.name} — sign up to compute your personal 9-pillar score.`
+                  : `Uploaded ${f.name} — sign up to complete your profile in Onboarding.`
+              );
               navigateTo('/register');
             }}
           />
-          <button type="button" onClick={() => cvInputRef.current?.click()} className="t-btn t-btn--chalk-outline t-btn--sm">
+          <button type="button" onClick={() => cvInputRef.current?.click()} className="t-atelier-topbar-ghost">
             Drop CV for Your Score
           </button>
-          <button type="button" onClick={() => navigateTo('/login')} className="t-nav-link">
+          <button type="button" onClick={() => navigateTo('/login')} className="t-atelier-topbar-ghost">
             Sign In
           </button>
-          <button type="button" onClick={() => navigateTo('/register')} className="t-btn t-btn--primary t-btn--sm">
-            Sign Up — 2 Free Credits
+          <button type="button" onClick={() => navigateTo('/register')} className="t-atelier-btn-primary">
+            Sign Up — 2 Free Threads
           </button>
         </div>
       </header>
@@ -184,7 +202,7 @@ export const GuestExplorePage: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsFiltersOpen((v) => !v)}
-              className="t-btn t-btn--outline t-btn--sm"
+              className="t-atelier-btn-tonal"
             >
               <TailoredIcon name="filter" size={13} />
               <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
@@ -198,7 +216,7 @@ export const GuestExplorePage: React.FC = () => {
                       key={s}
                       type="button"
                       onClick={() => setSourceFilter(s)}
-                      className={`t-btn t-btn--sm ${sourceFilter === s ? 't-btn--ink' : 't-btn--subtle'}`}
+                      className={sourceFilter === s ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                     >
                       {s}
                     </button>
@@ -211,7 +229,7 @@ export const GuestExplorePage: React.FC = () => {
                       key={m}
                       type="button"
                       onClick={() => setModeFilter(m)}
-                      className={`t-btn t-btn--sm ${modeFilter === m ? 't-btn--ink' : 't-btn--subtle'}`}
+                      className={modeFilter === m ? 't-atelier-btn-primary' : 't-atelier-btn-tonal'}
                     >
                       {m}
                     </button>
@@ -228,19 +246,22 @@ export const GuestExplorePage: React.FC = () => {
       </div>
 
       {/* Resizable 38 / 62 Master-Detail Split */}
-      <div style={{ flex: 1, minHeight: 0 }}>
+      <div className="t-atelier-split-stage">
+        <AtelierFrenchCurveBackdrop />
         {visibleJobs.length === 0 ? (
-          <EmptyState
-            icon="radar"
-            headline="No public roles match your filters"
-            subtext="Reset filters or sign up with 2 free credits to ingest a direct job link."
-            ctaLabel="Reset Filters"
-            onCta={() => {
-              setSearch('');
-              setSourceFilter('all');
-              setModeFilter('all');
-            }}
-          />
+          <div className="t-atelier-pane" style={{ padding: 32 }}>
+            <EmptyState
+              icon="radar"
+              headline="No public roles match your filters"
+              subtext="Reset filters or sign up with 2 free threads to ingest a direct job link."
+              ctaLabel="Reset Filters"
+              onCta={() => {
+                setSearch('');
+                setSourceFilter('all');
+                setModeFilter('all');
+              }}
+            />
+          </div>
         ) : (
           <ResizableSplitPane
             storageKey="explore_split"
@@ -248,7 +269,7 @@ export const GuestExplorePage: React.FC = () => {
             minLeftPx={320}
             minRightPx={420}
             left={
-              <div>
+              <div className="t-atelier-pane">
                 {visibleJobs.map((job) => {
                   const fit = computeNinePillarFit(job, samplePersona, SAMPLE_PROFILE);
                   const active = activeJob?.id === job.id;
@@ -270,7 +291,7 @@ export const GuestExplorePage: React.FC = () => {
                         <div className="t-list-row-hover-actions">
                           <button
                             type="button"
-                            className="t-btn t-btn--ghost t-btn--sm"
+                            className="t-atelier-btn-ghost"
                             style={{ padding: 4 }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -282,7 +303,7 @@ export const GuestExplorePage: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            className="t-btn t-btn--ghost t-btn--sm"
+                            className="t-atelier-btn-ghost"
                             style={{ padding: 4 }}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -302,7 +323,7 @@ export const GuestExplorePage: React.FC = () => {
             }
             right={
               activeJob && activeFit ? (
-                <div style={{ padding: 28, background: 'var(--paper)', minHeight: '100%' }}>
+                <div className="t-atelier-pane" style={{ padding: 28 }}>
                   <div
                     style={{
                       display: 'flex',
@@ -323,14 +344,14 @@ export const GuestExplorePage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => openGate(activeJob, 'Tailor CV')}
-                          className="t-btn t-btn--primary t-btn--sm"
+                          className="t-atelier-btn-primary"
                         >
-                          Tailor CV (2 Free Credits)
+                          Tailor CV (2 Free Threads)
                         </button>
                         <button
                           type="button"
                           onClick={() => openGate(activeJob, 'Save to Interest')}
-                          className="t-btn t-btn--outline t-btn--sm"
+                          className="t-atelier-btn-tonal"
                         >
                           Save Job
                         </button>
@@ -338,7 +359,7 @@ export const GuestExplorePage: React.FC = () => {
                           href={activeJob.url}
                           target="_blank"
                           rel="noreferrer"
-                          className="t-btn t-btn--subtle t-btn--sm"
+                          className="t-atelier-btn-tonal"
                         >
                           <TailoredIcon name="external" size={13} />
                           <span>Apply Externally</span>
@@ -376,7 +397,7 @@ export const GuestExplorePage: React.FC = () => {
                   </div>
 
                   {/* Read-Only Surgical Preview */}
-                  <div className="t-card" style={{ marginTop: 18, padding: 18, background: 'var(--chalk)' }}>
+                  <div className="t-vault-subcard" style={{ marginTop: 18, padding: 18 }}>
                     <div className="t-label" style={{ marginBottom: 8 }}>
                       Sample Tailored CV Bullet Preview
                     </div>
@@ -420,11 +441,11 @@ export const GuestExplorePage: React.FC = () => {
       {/* Intent-Preserving Feature Gate Modal */}
       {gateJob && (
         <div className="t-backdrop" onClick={() => setGateJob(null)}>
-          <div className="t-modal" style={{ width: '100%', maxWidth: 520, padding: 32 }} onClick={(e) => e.stopPropagation()}>
+          <div className="t-atelier-modal" style={{ width: '100%', maxWidth: 520, padding: 32 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <span className="t-eyebrow">Unlock This Opportunity</span>
-              <button type="button" onClick={() => setGateJob(null)} className="t-btn t-btn--ghost t-btn--sm">
-                <TailoredIcon name="close" size={15} />
+              <button type="button" onClick={() => setGateJob(null)} className="t-atelier-icon-btn" aria-label="Close">
+                <TailoredIcon name="close" size={14} />
               </button>
             </div>
             <h2 style={{ fontSize: 28 }}>
@@ -432,14 +453,14 @@ export const GuestExplorePage: React.FC = () => {
             </h2>
             <p style={{ fontSize: 14, color: 'var(--n700)', marginTop: 8 }}>
               Role queued: <strong>{gateJob.job.title}</strong> ({gateJob.job.location}). You receive{' '}
-              <strong>2 Free Credits</strong> immediately — zero card required.
+              <strong>2 Free Threads</strong> immediately — zero card required.
             </p>
             <div className="t-stitch" style={{ margin: '18px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <button type="button" onClick={() => commitGateToAuth('register')} className="t-btn t-btn--primary">
+              <button type="button" onClick={() => commitGateToAuth('register')} className="t-atelier-btn-primary" style={{ justifyContent: 'center' }}>
                 Create Free Account &amp; Continue
               </button>
-              <button type="button" onClick={() => commitGateToAuth('login')} className="t-btn t-btn--outline">
+              <button type="button" onClick={() => commitGateToAuth('login')} className="t-atelier-btn-tonal" style={{ justifyContent: 'center' }}>
                 Already Have an Account? Sign In
               </button>
             </div>
