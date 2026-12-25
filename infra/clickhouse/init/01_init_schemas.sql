@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS tailored_analytics.user_behavior_events
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(occurred_at)
 ORDER BY (feature_key, event_name, analytics_anon_id, occurred_at)
-TTL occurred_at + INTERVAL 24 MONTH DELETE;
+TTL toDateTime(occurred_at) + INTERVAL 24 MONTH DELETE;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS tailored_analytics.mv_feature_daily_usage
 ENGINE = SummingMergeTree
@@ -109,4 +109,4 @@ CREATE TABLE IF NOT EXISTS tailored_analytics.ai_topic_logs
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(occurred_at)
 ORDER BY (topic_key, routed_intent, occurred_at)
-TTL occurred_at + INTERVAL 24 MONTH DELETE;
+TTL toDateTime(occurred_at) + INTERVAL 24 MONTH DELETE;
