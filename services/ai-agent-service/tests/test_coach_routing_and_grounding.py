@@ -532,3 +532,29 @@ def test_normalize_prompt_for_topic_log_scrubs_pii_and_classifies():
     assert normalize_prompt_for_topic_log("How many credits left in my billing pack?", "strategy")["topic_key"] == "credit_billing_question"
     assert normalize_prompt_for_topic_log("Compare these two roles for me", "strategy")["topic_key"] == "job_compare"
 
+
+def test_coach_zero_fabrication_and_fact_extraction():
+    from app.coach import extract_user_provided_facts
+
+    facts = extract_user_provided_facts(
+        "I worked at NileAI as a Lead ML Engineer. I built a custom RAG pipeline that cut latency by 40%."
+    )
+    cats = {c for c, _ in facts}
+    assert "user_experience" in cats
+    assert "user_project" in cats
+
+    # Unverified JD skills (Solidity, Web3) must NOT be injected into proposed CV bullets
+    digest = _sample_digest(with_metrics=True)
+    res = build_coach_turn(
+        prompt="Update my bullet for this role",
+        surface="cv",
+        mode="Surgical",
+        profile_summary=digest,
+        job_ctx={"id": "j99", "company_name": "ChainCo", "title": "Web3 Architect", "parsed_skills": ["Solidity", "Web3"]},
+        prior_user_texts=[],
+        memory_facts=[],
+    )
+    new_txt = res["proposal"]["newText"]
+    assert "Solidity" not in new_txt
+    assert "Web3" not in new_txt
+

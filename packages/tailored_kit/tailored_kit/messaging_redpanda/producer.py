@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence, Tuple
 
 from aiokafka import AIOKafkaProducer
 
@@ -65,3 +66,34 @@ class RedpandaProducer:
             value=envelope.model_dump_json(),
             headers=kafka_headers,
         )
+
+    async def publish_batch(
+        self,
+        topic: str,
+        items: Sequence[Tuple[EventEnvelope, Optional[str]]],
+    ) -> int:
+        if self._producer is None:
+            raise RuntimeError("RedpandaProducer has not been started.")
+        if not items:
+            return 0
+
+        futures = []
+        for envelope, partition_key in items:
+            headers_dict: Dict[str, str] = {
+                "event_type": envelope.event_type,
+                "schema_version": envelope.schema_version,
+            }
+            if envelope.feature_key:
+                headers_dict["X-Feature-Key"] = envelope.feature_key
+            kafka_headers = inject_trace_headers(headers_dict)
+            key = partition_key or envelope.actor.user_id or envelope.event_id
+            fut = await self._producer.send(
+                topic=topic,
+                key=key,
+                value=envelope.model_dump_json(),
+                headers=kafka_headers,
+            )
+            futures.append(fut)
+
+        await asyncio.gather(*futures)
+        return len(items)

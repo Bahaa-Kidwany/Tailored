@@ -579,3 +579,78 @@ def test_coach_turn_enqueues_pii_scrubbed_topic_log_outbox(sqlite_engine, fake_r
         assert "<NUM>" in payload["normalized_template"]
         assert "<COMPANY>" in payload["normalized_template"]
 
+
+def test_always_on_user_memory_capture_edit_delete_and_recall(sqlite_engine, fake_redis, monkeypatch):
+    """Verify user-stated facts are captured even when ai_passive_learning=False, traced, editable, deletable, and recalled."""
+    monkeypatch.setattr(app_main, "engine", sqlite_engine)
+    monkeypatch.setattr(app_main, "llm_client", StubLlmClient(configured=False))
+    app_main.app.state.redis = fake_redis
+    app_main.app.state.internal_http = MockInternalHttp()
+
+    # Explicitly set ai_passive_learning=False to prove user memories cannot be disabled
+    import asyncio
+    asyncio.run(
+        fake_redis.setex("consent:u-mem-always", 300, json.dumps({"ai_passive_learning": False}))
+    )
+
+    client = TestClient(app_main.app)
+    h_u1 = sign_identity_headers(
+        secret=app_main.settings.internal_hmac_secret,
+        user_id="u-mem-always",
+        session_id="sess-m1",
+    )
+    h_other = sign_identity_headers(
+        secret=app_main.settings.internal_hmac_secret,
+        user_id="u-mem-other",
+        session_id="sess-m2",
+    )
+
+    # 1. Chat turn with new career fact -> auto-captured & traced
+    th = client.post(
+        "/api/v1/agent/threads",
+        headers=h_u1,
+        json={"surface": "cv", "scope": "role", "title": "Memory Capture"},
+    )
+    assert th.status_code == 201
+    tid = th.json()["id"]
+
+    res = client.post(
+        f"/api/v1/agent/threads/{tid}/messages:stream",
+        headers=h_u1,
+        json={
+            "prompt": "I built a Rust vector indexing service reducing query latency by 35%.",
+            "mode": "Surgical",
+        },
+    )
+    assert res.status_code == 200
+
+    mem = client.get("/api/v1/agent/memory", headers=h_u1).json()
+    assert mem["memories_always_enabled"] is True
+    assert len(mem["memory_facts"]) == 1
+    captured = mem["memory_facts"][0]
+    assert captured["category"] == "user_project"
+    assert "Rust vector indexing" in captured["fact_text"]
+    assert captured["source_event_ids"][0].startswith(f"chat:{tid}:")
+
+    # 2. Manual create, edit (with IDOR guard), and delete
+    created = client.post(
+        "/api/v1/agent/memory",
+        headers=h_u1,
+        json={"fact_text": "I know Kubernetes and Helm", "category": "user_skill"},
+    )
+    assert created.status_code == 201
+    cid = created.json()["id"]
+
+    assert client.patch(f"/api/v1/agent/memory/{cid}", headers=h_other, json={"fact_text": "hacked"}).status_code == 404
+    patched = client.patch(
+        f"/api/v1/agent/memory/{cid}",
+        headers=h_u1,
+        json={"fact_text": "I know Kubernetes, Helm, and Terraform"},
+    )
+    assert patched.status_code == 200
+    assert "Terraform" in patched.json()["fact_text"]
+
+    assert client.delete(f"/api/v1/agent/memory/{cid}", headers=h_u1).status_code == 200
+    remaining = client.get("/api/v1/agent/memory", headers=h_u1).json()["memory_facts"]
+    assert all(f["id"] != cid for f in remaining)
+

@@ -98,4 +98,42 @@ class GdprExportJobDB(SQLModel, table=True):
     status: str = Field(default="ready", max_length=24)
     zip_object_key: Optional[str] = Field(default=None)
     expires_at: datetime
+
+
+class EmailConnectionDB(SQLModel, table=True):
+    __tablename__ = "email_connections"
+
+    id: str = Field(default_factory=new_uuid, primary_key=True, max_length=64)
+    user_id: str = Field(index=True, unique=True, max_length=64)
+    email_address: str = Field(max_length=255)
+    display_name: str = Field(default="", max_length=255)
+    provider: str = Field(default="gmail", max_length=32)
+    smtp_host: str = Field(max_length=255)
+    smtp_port: int = Field(default=587)
+    use_tls: bool = Field(default=True)
+    smtp_username: str = Field(max_length=255)
+    encrypted_password: str
+    verified: bool = Field(default=False)
+    last_verified_at: Optional[datetime] = Field(default=None)
+    last_error: Optional[str] = Field(default=None)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
+class SentEmailLogDB(SQLModel, table=True):
+    __tablename__ = "sent_email_logs"
+
+    id: str = Field(default_factory=new_uuid, primary_key=True, max_length=64)
+    user_id: str = Field(index=True, max_length=64)
+    from_email: str = Field(max_length=255)
+    to_email: str = Field(max_length=255)
+    cc_email: Optional[str] = Field(default=None, max_length=255)
+    subject: str = Field(max_length=500)
+    attachment_name: Optional[str] = Field(default=None, max_length=255)
+    cover_letter_doc_id: Optional[str] = Field(default=None, max_length=64)
+    cv_doc_id: Optional[str] = Field(default=None, max_length=64)
+    provider_message_id: str = Field(default="", max_length=255)
+    status: str = Field(default="sent", max_length=24)
+    error_message: Optional[str] = Field(default=None)
+    sent_at: datetime = Field(default_factory=utc_now, index=True)
     created_at: datetime = Field(default_factory=utc_now)
