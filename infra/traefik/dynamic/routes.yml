@@ -17,8 +17,8 @@ http:
     cors-frontend:
       headers:
         accessControlAllowOriginList:
-          - "https://tailored.app"
-          - "https://www.tailored.app"
+          - "https://tailored-job.com"
+          - "https://www.tailored-job.com"
           - "http://localhost:5173"
         accessControlAllowMethods:
           - "GET"
@@ -239,6 +239,10 @@ http:
       entryPoints: [websecure]
       tls:
         certResolver: letsencrypt
+        domains:
+          - main: "tailored-job.com"
+            sans:
+              - "www.tailored-job.com"
       priority: 1
       rule: "PathPrefix(`/`)"
       middlewares: [rate-limit-default, security-headers]
