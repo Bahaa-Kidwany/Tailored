@@ -138,3 +138,79 @@ def test_processed_event_idempotency_in_jobs():
         mark_event_processed(session, "job-evt-1", "jobs-ingest-cg", ProcessedEvent)
         session.commit()
         assert is_event_processed(session, "job-evt-1", ProcessedEvent) is True
+
+
+def test_public_explore_search_5_per_day_limit(monkeypatch):
+    jobs_main._local_daily_search_counts.clear()
+    monkeypatch.setattr(jobs_main.settings, "redis_url", "")
+    client = TestClient(jobs_main.app)
+
+    for i in range(5):
+        r = client.post(
+            "/api/v1/explore/search",
+            headers={"X-Forwarded-For": "203.0.113.10"},
+            json={"query": "Python"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["quota"]["used"] == i + 1
+        assert body["quota"]["remaining"] == 5 - (i + 1)
+        assert body["quota"]["unlimited"] is False
+
+    r6 = client.post(
+        "/api/v1/explore/search",
+        headers={"X-Forwarded-For": "203.0.113.10"},
+        json={"query": "Python"},
+    )
+    assert r6.status_code == 429
+
+
+def test_auto_search_empty_profile_5_per_day_limit(monkeypatch):
+    jobs_main._local_daily_search_counts.clear()
+    monkeypatch.setattr(jobs_main.settings, "redis_url", "")
+
+    async def _empty_prof(_client, _uid):
+        return {"version": 1, "profile": {}}
+
+    monkeypatch.setattr(jobs_main, "_fetch_user_profile", _empty_prof)
+    client = TestClient(jobs_main.app)
+    headers = _user_headers("u-noprof")
+
+    for i in range(5):
+        r = client.post("/api/v1/jobs/auto-search", headers=headers, json={"query": "ML"})
+        assert r.status_code == 200
+        assert r.json()["quota"]["used"] == i + 1
+        assert r.json()["quota"]["unlimited"] is False
+
+    r6 = client.post("/api/v1/jobs/auto-search", headers=headers, json={"query": "ML"})
+    assert r6.status_code == 429
+
+
+def test_auto_search_with_profile_is_unlimited(monkeypatch):
+    jobs_main._local_daily_search_counts.clear()
+    monkeypatch.setattr(jobs_main.settings, "redis_url", "")
+
+    async def _full_prof(_client, _uid):
+        return {
+            "version": 1,
+            "exists": True,
+            "profile": {
+                "personal_info": {"full_name": "Nadia Hassan"},
+                "career_personas": [
+                    {
+                        "persona_id": "backend",
+                        "target_title": "Backend Engineer",
+                        "skills_and_tools": {"core_skills": ["Python", "FastAPI"]},
+                    }
+                ],
+            },
+        }
+
+    monkeypatch.setattr(jobs_main, "_fetch_user_profile", _full_prof)
+    client = TestClient(jobs_main.app)
+    headers = _user_headers("u-withprof")
+
+    for _ in range(7):
+        r = client.post("/api/v1/jobs/auto-search", headers=headers, json={"query": "Python"})
+        assert r.status_code == 200
+        assert r.json()["quota"]["unlimited"] is True

@@ -3,7 +3,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { FitDial } from '../../brand/BrandElements';
 import { TailoredIcon } from '../../brand/TailoredIcons';
 import { evaluateAllPersonas } from '../../utils/fitEngine';
-import { SAMPLE_PROFILE } from '../../services/profileApi';
+import { EMPTY_PROFILE } from '../../services/profileApi';
 import { isEligibleForPipeline } from '../../services/pipelineStorage';
 
 export const QuickPeekJobDrawer: React.FC = () => {
@@ -22,7 +22,7 @@ export const QuickPeekJobDrawer: React.FC = () => {
 
   if (!quickPeekJob) return null;
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const { best } = evaluateAllPersonas(quickPeekJob, profile);
   const unlocked = isJobUnlocked(quickPeekJob.id, 'cv');
   const eligible = isEligibleForPipeline(quickPeekJob);

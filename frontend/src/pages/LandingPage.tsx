@@ -22,6 +22,8 @@ export const LandingPage: React.FC = () => {
   const {
     navigateTo,
     isAuthenticated,
+    hasProfile,
+    requireProfile,
     setPendingIntent,
     ingestJobUrlOrText,
     saveProfile,
@@ -61,15 +63,17 @@ export const LandingPage: React.FC = () => {
     setIsProcessing(true);
     try {
       if (!trimmed) {
-        navigateTo(isAuthenticated ? '/radar' : '/explore');
+        navigateTo('/radar');
         return;
       }
       if (/^https?:\/\//i.test(trimmed)) {
-        if (!isAuthenticated) {
-          openGate('Score pasted job link', {
-            type: 'ingest_url',
-            url: trimmed,
-            label: 'Ingest & score pasted job link',
+        if (!hasProfile) {
+          requireProfile('import and score a job link', {
+            pendingIntent: {
+              type: 'ingest_url',
+              url: trimmed,
+              label: 'Ingest & score pasted job link',
+            },
           });
           return;
         }
@@ -78,11 +82,13 @@ export const LandingPage: React.FC = () => {
         return;
       }
       if (trimmed.length > 100 || trimmed.includes('\n')) {
-        if (!isAuthenticated) {
-          openGate('Extract pasted job description', {
-            type: 'ingest_jd',
-            jdText: trimmed,
-            label: 'Extract pasted job description',
+        if (!hasProfile) {
+          requireProfile('extract and score a job description', {
+            pendingIntent: {
+              type: 'ingest_jd',
+              jdText: trimmed,
+              label: 'Extract pasted job description',
+            },
           });
           return;
         }
@@ -90,11 +96,7 @@ export const LandingPage: React.FC = () => {
         navigateTo('/radar?tab=saved');
         return;
       }
-      if (isAuthenticated) {
-        navigateTo(`/radar?q=${encodeURIComponent(trimmed)}`);
-      } else {
-        navigateTo(`/explore?q=${encodeURIComponent(trimmed)}`);
-      }
+      navigateTo(`/radar?q=${encodeURIComponent(trimmed)}`);
     } finally {
       setIsProcessing(false);
     }
@@ -157,22 +159,14 @@ export const LandingPage: React.FC = () => {
   const handleFeatureJump = (
     key: AtelierBlueprintKey,
     route: string,
-    gateTitle: string,
-    intentLabel: string
+    _gateTitle: string,
+    _intentLabel: string
   ) => {
     if (key === 'jobs') {
-      navigateTo(isAuthenticated ? '/radar' : '/explore');
+      navigateTo('/radar');
       return;
     }
-    if (isAuthenticated) {
-      navigateTo(route);
-      return;
-    }
-    openGate(gateTitle, {
-      type: 'open_feature',
-      route,
-      label: intentLabel,
-    });
+    navigateTo(route);
   };
 
   return (
@@ -291,7 +285,7 @@ export const LandingPage: React.FC = () => {
             onMouseEnter={() => setActiveBlueprint('jobs')}
             onMouseLeave={() => setActiveBlueprint(null)}
             onClick={() =>
-              handleFeatureJump('jobs', '/explore', 'Explore Live Jobs', 'Explore Live Jobs')
+              handleFeatureJump('jobs', '/radar', 'Explore Live Jobs', 'Explore Live Jobs')
             }
           >
             <span className="t-atelier-jump-dot" />

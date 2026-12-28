@@ -2,7 +2,7 @@ import React from 'react';
 import { CREDIT_PACKS, useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop, BrandLockup } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 
 export const CreditsGatePage: React.FC = () => {
   const {
@@ -17,7 +17,7 @@ export const CreditsGatePage: React.FC = () => {
     dir,
   } = useWorkspace();
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const primaryPersona =
     profile.career_personas.find((p) => p.is_primary) || profile.career_personas[0];
 

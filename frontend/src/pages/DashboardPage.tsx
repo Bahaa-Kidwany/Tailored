@@ -3,7 +3,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop, FitDial } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import { evaluateAllPersonas } from '../utils/fitEngine';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { cleanCompanyName, cleanTargetJobTitle } from '../services/cvFitApi';
 
 export const DashboardPage: React.FC = () => {
@@ -32,12 +32,12 @@ export const DashboardPage: React.FC = () => {
   const [ingestText, setIngestText] = useState('');
   const [selectedMatchIdx, setSelectedMatchIdx] = useState(0);
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const activePersona =
     profile.career_personas.find((p) => p.persona_id === activePersonaId) ||
     profile.career_personas[0];
 
-  const firstName = profile.personal_info.full_name.split(' ')[0] || 'Tailor';
+  const firstName = profile.personal_info.full_name.split(' ')[0] || 'there';
 
   const visibleJobs = useMemo(
     () => radarJobs.filter((j) => !hiddenJobIds.has(j.id)),
@@ -58,10 +58,10 @@ export const DashboardPage: React.FC = () => {
   const selectedMatch = rankedMatches[clampedIdx] ?? rankedMatches[0];
 
   const activeDraftEval = useMemo(
-    () => evaluateAllPersonas(activeStudioJob, profile).best,
+    () => (activeStudioJob ? evaluateAllPersonas(activeStudioJob, profile).best : null),
     [activeStudioJob, profile]
   );
-  const activeDraftScore = activeStudioDoc?.fit_score ?? activeDraftEval.overallScore;
+  const activeDraftScore = activeStudioDoc?.fit_score ?? activeDraftEval?.overallScore ?? 0;
 
   const followUpsDue = pipelineItems.filter((p) => p.status === 'applied');
   const readyToDispatch = pipelineItems.filter((p) => p.status === 'in_process');
@@ -100,10 +100,7 @@ export const DashboardPage: React.FC = () => {
     for (const item of Array.from(items)) {
       if (item.type.startsWith('image/')) {
         e.preventDefault();
-        const synthetic =
-          'Screenshot OCR Capture: Lead ML Systems Engineer at Tabby · Riyadh / Hybrid · hr@tabby.ai · Stack: Python, PyTorch, FastAPI, Docker, PostgreSQL';
-        setIngestText(synthetic);
-        pushToast('Captured job post screenshot via OCR.', { variant: 'info' });
+        pushToast('Image pasted — paste the job URL or description text to import.', { variant: 'info' });
         return;
       }
     }
@@ -395,39 +392,47 @@ export const DashboardPage: React.FC = () => {
               </p>
 
               <div className="t-dash-subcard" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                <FitDial score={activeDraftScore} size={62} />
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 15.5,
-                      color: 'var(--ink)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {cleanTargetJobTitle(activeStudioJob.title)}
-                  </div>
-                  <div style={{ fontSize: 12.5, color: 'var(--n500)', marginTop: 2 }}>
-                    {cleanCompanyName(activeStudioJob.company_name)} · {activeStudioJob.location}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                    <span className="t-dash-tag t-dash-tag--green">
-                      <span className="t-signal-up" aria-hidden="true" />
-                      <span>{activeDraftEval.matchedSkills.length} matched</span>
-                    </span>
-                    {activeDraftEval.missingSkills.length > 0 && (
-                      <span
-                        className="t-dash-tag"
-                        style={{ background: 'rgba(143, 29, 44, 0.07)', color: 'var(--alarm)' }}
+                {activeStudioJob ? (
+                  <>
+                    <FitDial score={activeDraftScore} size={62} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontWeight: 600,
+                          fontSize: 15.5,
+                          color: 'var(--ink)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
                       >
-                        <span className="t-signal-down" aria-hidden="true" />
-                        <span>{activeDraftEval.missingSkills.length} gap</span>
-                      </span>
-                    )}
+                        {cleanTargetJobTitle(activeStudioJob.title)}
+                      </div>
+                      <div style={{ fontSize: 12.5, color: 'var(--n500)', marginTop: 2 }}>
+                        {cleanCompanyName(activeStudioJob.company_name)} · {activeStudioJob.location}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+                        <span className="t-dash-tag t-dash-tag--green">
+                          <span className="t-signal-up" aria-hidden="true" />
+                          <span>{activeDraftEval?.matchedSkills.length || 0} matched</span>
+                        </span>
+                        {(activeDraftEval?.missingSkills.length || 0) > 0 && (
+                          <span
+                            className="t-dash-tag"
+                            style={{ background: 'rgba(143, 29, 44, 0.07)', color: 'var(--alarm)' }}
+                          >
+                            <span className="t-signal-down" aria-hidden="true" />
+                            <span>{activeDraftEval?.missingSkills.length} gap</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 13.5, color: 'var(--n500)' }}>
+                    No active CV draft yet. Pick a role from Job Radar or open CV Studio to start.
                   </div>
-                </div>
+                )}
               </div>
 
               <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
@@ -438,7 +443,9 @@ export const DashboardPage: React.FC = () => {
                   onClick={() =>
                     activeStudioDoc
                       ? openDocInStudio(activeStudioDoc.doc_id)
-                      : openJobInStudio(activeStudioJob, { skipCreditCheck: true })
+                      : activeStudioJob
+                        ? openJobInStudio(activeStudioJob, { skipCreditCheck: true })
+                        : navigateTo('/studio')
                   }
                 >
                   <span>Open CV Studio</span>

@@ -14,7 +14,7 @@ import {
 } from '../components/studio/AtelierPreviewDrawer';
 import { buildParsedCvSnapshot } from '../utils/cvSnapshotBuilder';
 import type { AiProposalItem } from '../components/common/CalmAiCoachSidecar';
-import { SAMPLE_PROFILE, type CareerPersona, type UserProfilePayload } from '../services/profileApi';
+import { EMPTY_PROFILE, type CareerPersona, type UserProfilePayload } from '../services/profileApi';
 import { evaluateAllPersonas } from '../utils/fitEngine';
 import { parseCoverLetterDropInput } from '../utils/coverLetterTargetParser';
 import { parseLatexCvClient } from '../utils/latexCvParser';
@@ -364,16 +364,34 @@ export const CvStudioPage: React.FC = () => {
     setCoachPageBridge,
     setSelectedCvForJob,
     isJobUnlocked,
+    requireProfile,
     navigateTo,
     pushToast,
   } = useWorkspace();
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const activePersona =
     profile.career_personas.find((p) => p.persona_id === activePersonaId) ||
     profile.career_personas[0];
 
-  const docKey = activeStudioDoc?.doc_id || `job_${activeStudioJob.id}`;
+  const studioJob: JobItem = activeStudioJob || {
+    id: 0,
+    source_id: 'blank',
+    title: 'Target Role',
+    company_name: 'No Role Selected',
+    location: '',
+    url: '',
+    raw_description: '',
+    fit_score: 0,
+    is_high_match: false,
+    source_type: 'manual',
+    parsed_skills: [],
+    responsibilities: [],
+    location_type: 'Remote',
+    created_at: '',
+  };
+
+  const docKey = activeStudioDoc?.doc_id || `job_${studioJob.id}`;
 
   const [cvLibraryOpen, setCvLibraryOpen] = useState(true);
   const [isBlankCvMode, setIsBlankCvMode] = useState(false);
@@ -583,12 +601,12 @@ export const CvStudioPage: React.FC = () => {
   const [versionIdx, setVersionIdx] = useState<number>(0);
 
   const fitEval = useMemo(
-    () => evaluateAllPersonas(activeStudioJob, profile).best,
-    [activeStudioJob, profile]
+    () => evaluateAllPersonas(studioJob, profile).best,
+    [studioJob, profile]
   );
 
-  const targetCompany = cleanCompanyName(activeStudioJob.company_name);
-  const targetRole = cleanTargetJobTitle(activeStudioJob.title);
+  const targetCompany = cleanCompanyName(studioJob.company_name);
+  const targetRole = cleanTargetJobTitle(studioJob.title);
 
   const dispatchedJobIds = useMemo(
     () =>
@@ -731,6 +749,7 @@ export const CvStudioPage: React.FC = () => {
   };
 
   const handleCreateNewCvFromDrop = async () => {
+    if (!requireProfile('tailor or import a CV')) return;
     if (isCreatingCv) return;
     if (!cvDropInput.trim() && !cvAttachedFile) {
       pushToast('Drop a PDF / .tex CV, paste a job link or JD, or pick a saved role.', { variant: 'warn' });
@@ -840,6 +859,7 @@ export const CvStudioPage: React.FC = () => {
   };
 
   const handleCreateBlankLatexCv = () => {
+    if (!requireProfile('create a CV from your Master Profile')) return;
     const blankDoc = buildBlankLatexCvDetail({
       profile,
       activePersona,
@@ -867,6 +887,7 @@ export const CvStudioPage: React.FC = () => {
   };
 
   const handleApplyProposal = (prop: AiProposalItem) => {
+    if (!requireProfile('apply AI CV edits')) return;
     if (prop.targetAnchorId === 'summary') {
       setSummaryForJob(prop.newText);
       pushNewVersion('AI Summary Refine', prop.newText, bullets);
@@ -929,7 +950,7 @@ export const CvStudioPage: React.FC = () => {
     };
   });
 
-  const resolvedJobId = resolveServerJobId(activeStudioJob.id, activeStudioJob.server_id);
+  const resolvedJobId = resolveServerJobId(studioJob.id, studioJob.server_id);
   const resolvedDocId = activeStudioDoc?.doc_id;
 
   useEffect(() => {
@@ -972,7 +993,7 @@ export const CvStudioPage: React.FC = () => {
   };
 
   const targetSeen = new Set<number>();
-  const allTargetOptions = [activeStudioJob, ...interestList, ...radarJobs].filter((j) => {
+  const allTargetOptions = [...(activeStudioJob ? [activeStudioJob] : []), ...interestList, ...radarJobs].filter((j) => {
     if (targetSeen.has(j.id)) return false;
     targetSeen.add(j.id);
     return true;
@@ -2448,7 +2469,7 @@ export const CvStudioPage: React.FC = () => {
                   <button
                     key={j.id}
                     type="button"
-                    className={`t-atelier-menu-row ${j.id === activeStudioJob.id ? 't-atelier-menu-row--active' : ''
+                    className={`t-atelier-menu-row ${j.id === studioJob.id ? 't-atelier-menu-row--active' : ''
                       }`}
                     onClick={() => {
                       setActiveStudioJob(j);
@@ -2566,9 +2587,8 @@ export const CvStudioPage: React.FC = () => {
                 className="t-atelier-pair-btn"
                 title="Use the current CV in Cover Letters"
                 onClick={() => {
-                  setSelectedCvForJob(activeStudioJob.id, activeStudioDoc?.doc_id || 'base');
-                  openJobInCoverLetters(activeStudioJob, { mode: 'pitch' });
-                  pushToast('Opened Cover Letters with this CV paired.', { variant: 'success' });
+                  setSelectedCvForJob(studioJob.id, activeStudioDoc?.doc_id || 'base');
+                  openJobInCoverLetters(studioJob, { mode: 'pitch' });
                 }}
               >
                 <TailoredIcon name="coverLetter" size={13} color="var(--chalk)" />
@@ -2689,6 +2709,7 @@ export const CvStudioPage: React.FC = () => {
                   className="t-atelier-menu-row"
                   style={{ background: 'var(--ink)', color: 'var(--chalk)' }}
                   onClick={() => {
+                    if (!requireProfile('export a tailored PDF')) return;
                     if (activeStudioDoc) CvFitAPI.downloadArtifact(activeStudioDoc, 'pdf');
                     setExportOpen(false);
                     pushToast('Compiled clean ATS PDF.');
@@ -2705,6 +2726,7 @@ export const CvStudioPage: React.FC = () => {
                   className="t-atelier-menu-row"
                   style={{ background: 'var(--paper)' }}
                   onClick={() => {
+                    if (!requireProfile('download .tex source')) return;
                     const styledTex = applyCvStyleLayerClient(activeLatex, cvStyle);
                     if (latexOverrides[docKey] || isImportedCustomDoc || !activeStudioDoc || cvStyle.layout !== 'classic' || cvStyle.font !== 'classic_cm') {
                       const blob = new Blob([styledTex], { type: 'application/x-tex;charset=utf-8' });
@@ -2728,7 +2750,7 @@ export const CvStudioPage: React.FC = () => {
                   className="t-atelier-menu-row"
                   style={{ background: 'var(--paper)' }}
                   onClick={() => {
-                    addToPipeline(activeStudioJob, 'applied', activeStudioJob.recruiter_email || null, {
+                    addToPipeline(studioJob, 'applied', studioJob.recruiter_email || null, {
                       tailoredCvDocId: activeStudioDoc?.doc_id || null,
                       silent: true,
                     });

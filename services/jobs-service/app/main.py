@@ -4,10 +4,12 @@ import base64
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 import boto3
+import redis.asyncio as aioredis
 from botocore.client import Config as BotoConfig
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -65,101 +67,10 @@ JOBS_TABLES = [
     ProcessedEvent.__table__,
 ]
 
-SEED_JOBS = [
-    {
-        "legacy_int_id": 101,
-        "source_id": "linkedin_mena_101",
-        "title": "Lead Data Scientist (Dynamic Pricing & Fleet Optimization)",
-        "company_name": "Swvl",
-        "location": "Cairo, Egypt (Hybrid)",
-        "country": "Egypt",
-        "work_mode": "Hybrid",
-        "url": "https://www.linkedin.com/jobs/view/3920192801",
-        "source_type": "linkedin",
-        "raw_description": (
-            "Swvl is seeking a Lead Data Scientist to build dynamic route pricing regression models and "
-            "predictive demand forecasting algorithms with Python, PyTorch, SQL, FastAPI, Docker, PostgreSQL, "
-            "and AWS ECS. 3+ years production ML experience."
-        ),
-    },
-    {
-        "legacy_int_id": 102,
-        "source_id": "linkedin_mena_102",
-        "title": "Senior Machine Learning Engineer (Search & Recommendations)",
-        "company_name": "Noon",
-        "location": "Riyadh, Saudi Arabia",
-        "country": "Saudi Arabia",
-        "work_mode": "On-site",
-        "url": "https://www.linkedin.com/jobs/view/3920192802",
-        "source_type": "linkedin",
-        "raw_description": (
-            "Join Noon in Riyadh as a Senior Machine Learning Engineer designing product search ranking and "
-            "personalized recommendation engines using Python, PyTorch, HuggingFace, Docker, FastAPI, and Kubernetes. "
-            "4+ years experience."
-        ),
-    },
-    {
-        "legacy_int_id": 103,
-        "source_id": "wuzzuf_mena_103",
-        "title": "Senior Product Data Analyst (Cross-Functional Growth)",
-        "company_name": "Fawry Fintech",
-        "location": "Cairo, Egypt",
-        "country": "Egypt",
-        "work_mode": "On-site",
-        "url": "https://wuzzuf.net/jobs/p/fawry-senior-product-data-analyst",
-        "source_type": "wuzzuf",
-        "raw_description": (
-            "Fawry is hiring a Senior Product Data Analyst to drive merchant conversion telemetry, cohort experiments, "
-            "SQL warehousing, Python analytics, and executive KPI reporting across digital payments. 2+ years experience."
-        ),
-    },
-    {
-        "legacy_int_id": 104,
-        "source_id": "linkedin_post_recruiter_104",
-        "title": "Senior AI Systems Engineer (Direct Recruiter Post)",
-        "company_name": "TechStart MENA",
-        "location": "Remote (Egypt / KSA)",
-        "country": "Saudi Arabia",
-        "work_mode": "Remote",
-        "url": "https://www.linkedin.com/feed/update/urn:li:activity:7192837465",
-        "source_type": "recruiter_post",
-        "raw_description": (
-            "Hiring immediately for a Senior AI Systems Engineer to build RAG evaluation harnesses, Python FastAPI "
-            "orchestrators, and Dockerized LLM workflows. Send your tailored CV directly to sara.mansour@techstart-mena.io — "
-            "3+ years experience."
-        ),
-    },
-    {
-        "legacy_int_id": 105,
-        "source_id": "custom_post_105",
-        "title": "Staff ML Platform Lead",
-        "company_name": "Instabug",
-        "location": "Cairo, Egypt (Hybrid)",
-        "country": "Egypt",
-        "work_mode": "Hybrid",
-        "url": "https://www.linkedin.com/posts/instabug_ml-platform-lead-activity-719991122",
-        "source_type": "recruiter_post",
-        "raw_description": (
-            "We are looking for a Staff ML Platform Lead to scale anomaly detection pipelines over mobile telemetry using "
-            "Python, PyTorch, Ray, Kafka, and Docker. Apply directly at careers@instabug-demo.io. 4+ years experience."
-        ),
-    },
-    {
-        "legacy_int_id": 106,
-        "source_id": "linkedin_mena_106",
-        "title": "Senior BI & Marketplace Analytics Specialist",
-        "company_name": "Careem",
-        "location": "Riyadh, Saudi Arabia",
-        "country": "Saudi Arabia",
-        "work_mode": "On-site",
-        "url": "https://www.linkedin.com/jobs/view/3920192806",
-        "source_type": "linkedin",
-        "raw_description": (
-            "Careem is looking for a BI Specialist to build real-time ride tracking and captain retention dashboards. "
-            "Requirements: SQL, Power BI, Python, Metabase, and A/B Testing metric formulation. 2+ years experience in Riyadh."
-        ),
-    },
-]
+SEED_JOBS: List[Dict[str, Any]] = []
+
+NO_PROFILE_DAILY_SEARCH_LIMIT = 5
+_local_daily_search_counts: Dict[str, int] = {}
 
 
 def _s3_client():
@@ -320,6 +231,103 @@ def _job_to_dict(
         data["in_interest_list"] = interaction.in_interest_list
         data["is_hidden"] = interaction.is_hidden
     return data
+
+
+def _is_profile_empty(profile_summary: Dict[str, Any]) -> bool:
+    profile = profile_summary.get("profile") or {}
+    personal = profile.get("personal_info") or {}
+    full_name = str(personal.get("full_name") or "").strip()
+    personas = profile.get("career_personas") or []
+    has_persona = any(
+        bool(str(p.get("target_title") or "").strip())
+        or bool((p.get("skills_and_tools") or {}).get("core_skills"))
+        or bool((p.get("skills_and_tools") or {}).get("programming_languages"))
+        for p in personas
+        if isinstance(p, dict)
+    )
+    return not full_name or not has_persona
+
+
+def _extract_client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+async def _check_and_increment_noprofile_quota(subject: str) -> Dict[str, Any]:
+    day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    key = f"radar:noprofile:searches:{day_str}:{subject}"
+    used: Optional[int] = None
+    redis_url = getattr(settings, "redis_url", None)
+    if redis_url:
+        client = None
+        try:
+            client = aioredis.from_url(redis_url, decode_responses=True, socket_connect_timeout=1.5, socket_timeout=1.5)
+            new_val = int(await client.incr(key))
+            if new_val == 1:
+                await client.expire(key, 172800)
+            if new_val > NO_PROFILE_DAILY_SEARCH_LIMIT:
+                await client.set(key, NO_PROFILE_DAILY_SEARCH_LIMIT, ex=172800)
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Daily search limit reached (5/5) for accounts without a Master Profile. Create your profile for unlimited Job Radar searches.",
+                )
+            used = new_val
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.debug("Redis unavailable for radar quota, using in-memory fallback (%s)", exc)
+        finally:
+            if client is not None:
+                try:
+                    await client.aclose()
+                except Exception:
+                    pass
+
+    if used is None:
+        current = _local_daily_search_counts.get(key, 0)
+        if current >= NO_PROFILE_DAILY_SEARCH_LIMIT:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Daily search limit reached (5/5) for accounts without a Master Profile. Create your profile for unlimited Job Radar searches.",
+            )
+        used = current + 1
+        _local_daily_search_counts[key] = used
+
+    return {
+        "limit": NO_PROFILE_DAILY_SEARCH_LIMIT,
+        "used": used,
+        "remaining": max(0, NO_PROFILE_DAILY_SEARCH_LIMIT - used),
+        "unlimited": False,
+    }
+
+
+def _filter_jobs_by_query(
+    jobs: List[JobDB],
+    *,
+    query: Optional[str] = None,
+    location: Optional[str] = None,
+    source: Optional[str] = None,
+) -> List[JobDB]:
+    q_low = (query or "").strip().lower()
+    loc_low = (location or "").strip().lower()
+    src_low = (source or "").strip().lower()
+    out: List[JobDB] = []
+    for job in jobs:
+        if src_low and src_low != "all" and job.source_type.lower() != src_low:
+            continue
+        if loc_low and loc_low != "all" and loc_low not in (job.location or "").lower() and loc_low not in (job.country or "").lower():
+            continue
+        if q_low:
+            hay = f"{job.title} {job.company_name} {job.location} {job.parsed_skills_json} {job.raw_description}".lower()
+            tokens = [t for t in q_low.split() if t not in ("or", "and")]
+            if tokens and not any(tok in hay for tok in tokens):
+                continue
+        out.append(job)
+    return out
 
 
 async def _fetch_user_profile(client: InternalHttpClient, user_id: str) -> Dict[str, Any]:
@@ -542,6 +550,33 @@ async def explore_public_jobs(request: Request) -> List[Dict[str, Any]]:
         return [_job_to_dict(j, strip_pii=True) for j in jobs]
 
 
+@app.post("/api/v1/explore/search")
+@audit_feature(feature_key="explore.public.search", resource_type="job", action="public_search")
+async def explore_public_search(
+    payload: AutoSearchRequest,
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> Dict[str, Any]:
+    client_ip = _extract_client_ip(request)
+    quota = await _check_and_increment_noprofile_quota(f"ip:{client_ip}")
+    with Session(engine) as session:
+        jobs = session.exec(
+            select(JobDB)
+            .where(JobDB.is_active == True)  # noqa: E712
+            .order_by(JobDB.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
+        filtered = _filter_jobs_by_query(
+            jobs, query=payload.query, location=payload.location, source=payload.source
+        )
+        return {
+            "jobs": [_job_to_dict(j, strip_pii=True) for j in filtered],
+            "quota": quota,
+        }
+
+
 @app.get("/api/v1/jobs")
 @audit_feature(feature_key="radar.feed.rank", resource_type="job", action="rank_feed")
 async def list_ranked_jobs(
@@ -615,11 +650,16 @@ async def trigger_auto_search(
     ctx: RequestContext = Depends(require_user),
 ) -> Dict[str, Any]:
     profile_summary = await _fetch_user_profile(request.app.state.internal_http, ctx.user_id)
+    if _is_profile_empty(profile_summary):
+        quota = await _check_and_increment_noprofile_quota(f"user:{ctx.user_id}")
+    else:
+        quota = {"limit": None, "used": 0, "remaining": None, "unlimited": True}
+
     with Session(engine) as session:
         run = ScrapeRunDB(
             user_id=ctx.user_id,
-            query_text=payload.query or "AI & Data Science",
-            location=payload.location or "Egypt, Saudi Arabia, Remote",
+            query_text=payload.query or "All roles",
+            location=payload.location or "All locations",
             status="queued",
         )
         session.add(run)
@@ -643,13 +683,16 @@ async def trigger_auto_search(
         jobs = session.exec(
             select(JobDB).where(JobDB.is_active == True).offset(offset).limit(limit)  # noqa: E712
         ).all()
+        filtered = _filter_jobs_by_query(
+            jobs, query=payload.query, location=payload.location, source=payload.source
+        )
         ranked: List[Dict[str, Any]] = []
-        for j in jobs:
+        for j in filtered:
             fit = _score_and_cache(session, user_id=ctx.user_id, job=j, profile_summary=profile_summary)
             ranked.append(_job_to_dict(j, fit=fit))
         session.commit()
         ranked.sort(key=lambda x: x.get("fit_score", 0.0), reverse=True)
-        return {"scrape_run_id": run.id, "jobs": ranked}
+        return {"scrape_run_id": run.id, "jobs": ranked, "quota": quota}
 
 
 @app.post("/api/v1/jobs/ingest-url", status_code=status.HTTP_201_CREATED)

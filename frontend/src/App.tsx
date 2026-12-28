@@ -8,9 +8,9 @@ import { WorkspaceAgentDrawer } from './components/shell/WorkspaceAgentDrawer';
 import { ToastStack, OfflineBanner } from './components/shell/ToastStack';
 import { QuickPeekJobDrawer } from './components/common/QuickPeekJobDrawer';
 import { OutOfCreditsModal } from './components/common/OutOfCreditsModal';
+import { CreateProfilePromptModal } from './components/common/CreateProfilePromptModal';
 
 import { LandingPage } from './pages/LandingPage';
-import { GuestExplorePage } from './pages/GuestExplorePage';
 import { AuthPage } from './pages/AuthPage';
 import {
   ForgotPasswordPage,
@@ -42,6 +42,7 @@ import {
 const WORKSPACE_SHELL_PREFIXES = [
   '/dashboard',
   '/radar',
+  '/explore',
   '/jobs',
   '/interest',
   '/studio',
@@ -66,7 +67,7 @@ const AppRouter: React.FC = () => {
 
   const renderPage = () => {
     if (clean === '/') return <LandingPage />;
-    if (clean === '/explore') return <GuestExplorePage />;
+    if (clean === '/explore') return <RadarPage />;
     if (clean === '/login') return <AuthPage initialMode="signin" />;
     if (clean === '/register') return <AuthPage initialMode="signup" />;
     if (clean === '/forgot-password') return <ForgotPasswordPage />;
@@ -117,6 +118,7 @@ const AppRouter: React.FC = () => {
       <NotificationsDrawer />
       <QuickPeekJobDrawer />
       <OutOfCreditsModal />
+      <CreateProfilePromptModal />
       <ShortcutsHelpModal />
       <ToastStack />
     </div>

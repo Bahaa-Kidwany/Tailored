@@ -2,7 +2,7 @@ import React from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop, BrandLockup, LayplanPattern } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 
 const SUGGESTED_ROUTES = [
   { route: '/dashboard', keywords: ['dash', 'home', 'over'] },
@@ -87,7 +87,7 @@ export const ServerErrorView: React.FC<{ onReset?: () => void }> = ({ onReset })
   const { currentProfile, navigateTo, dir } = useWorkspace();
 
   const downloadBackup = () => {
-    const data = JSON.stringify(currentProfile?.profile || SAMPLE_PROFILE, null, 2);
+    const data = JSON.stringify(currentProfile?.profile || EMPTY_PROFILE, null, 2);
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

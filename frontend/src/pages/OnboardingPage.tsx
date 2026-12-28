@@ -4,7 +4,7 @@ import { AtelierFrenchCurveBackdrop, BrandLockup, LayplanPattern } from '../bran
 import { TailoredIcon } from '../brand/TailoredIcons';
 import {
   ProfileAPI,
-  SAMPLE_PROFILE,
+  createEmptyProfile,
   type UserProfilePayload,
   type ExperienceHighlight,
   type FeaturedProject,
@@ -28,8 +28,8 @@ const QUICK_TRACKS = [
   'Cloud / DevOps Architecture',
 ];
 
-function cloneSample(): UserProfilePayload {
-  return JSON.parse(JSON.stringify(SAMPLE_PROFILE)) as UserProfilePayload;
+function cloneEmpty(): UserProfilePayload {
+  return createEmptyProfile({ includeBlankPersona: true });
 }
 
 export const OnboardingPage: React.FC = () => {
@@ -47,7 +47,7 @@ export const OnboardingPage: React.FC = () => {
   const [draft, setDraft] = useState<UserProfilePayload>(() => {
     const base: UserProfilePayload = currentProfile?.profile
       ? JSON.parse(JSON.stringify(currentProfile.profile))
-      : cloneSample();
+      : cloneEmpty();
     if (pendingIntent?.type === 'cv_upload' && pendingIntent.parsedProfile) {
       const partial = pendingIntent.parsedProfile;
       return {
@@ -88,7 +88,7 @@ export const OnboardingPage: React.FC = () => {
     setParsing(true);
     try {
       const res = await ProfileAPI.parseLatex(rawText);
-      const base = cloneSample();
+      const base = cloneEmpty();
       const partial = res?.profile || {};
       const merged: UserProfilePayload = {
         ...base,
@@ -110,7 +110,7 @@ export const OnboardingPage: React.FC = () => {
       });
       pushToast(`Parsed ${fileName} cleanly.`, { variant: 'success' });
     } catch {
-      const next = cloneSample();
+      const next = cloneEmpty();
       setDraft(next);
       const p0 = next.career_personas[0];
       setParsedFastTrack({
@@ -132,17 +132,6 @@ export const OnboardingPage: React.FC = () => {
     }
     const text = await file.text().catch(() => '');
     await handleCvIngest(text || file.name, file.name);
-  };
-
-  const loadDemoData = () => {
-    const demo = cloneSample();
-    setDraft(demo);
-    const p0 = demo.career_personas[0];
-    setParsedFastTrack({
-      fileName: 'Sample_Master_Profile.tex',
-      counts: `${p0?.experience_highlights.length || 0} roles · ${p0?.featured_projects.length || 0} projects · ${demo.career_personas.length} personas`,
-    });
-    pushToast('Loaded Demo Master Profile.', { variant: 'success' });
   };
 
   const updatePersona = (idx: number, patch: Partial<CareerPersona>) => {
@@ -463,9 +452,6 @@ export const OnboardingPage: React.FC = () => {
 
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14, justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="t-atelier-btn-tonal" onClick={loadDemoData}>
-                  Load Demo Profile
-                </button>
                 <button
                   type="button"
                   className="t-atelier-btn-ghost"

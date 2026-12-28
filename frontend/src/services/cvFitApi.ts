@@ -4,7 +4,7 @@
  * to the FastAPI CV Tailor Engine (/api/v1/cv-fit).
  */
 
-import { SAMPLE_PROFILE, type UserProfilePayload } from './profileApi';
+import { EMPTY_PROFILE, type UserProfilePayload } from './profileApi';
 import { API_BASE, apiFetchRaw } from './apiClient';
 import { resolveServerJobId } from './jobsApi';
 import { getActiveMemoryTexts } from '../utils/userMemoryStore';
@@ -361,8 +361,8 @@ export function synthesizeLatexClient(
   const activePlan =
     sectionPlan || planSectionsClient(profile, personaId, jobTitle, companyName);
 
-  const name = escapeLatexClient(profile.personal_info.full_name || 'Bahaa Mahmoud Kidwany');
-  const email = escapeLatexClient(profile.personal_info.primary_email || 'ahmed.elsayed@example.com');
+  const name = escapeLatexClient(profile.personal_info.full_name || 'Candidate');
+  const email = escapeLatexClient(profile.personal_info.primary_email || '');
   const phone = profile.personal_info.contact_numbers[0]
     ? escapeLatexClient(
         `${profile.personal_info.contact_numbers[0].dial_code}${profile.personal_info.contact_numbers[0].phone_number}`.replace(
@@ -370,11 +370,13 @@ export function synthesizeLatexClient(
           ''
         )
       )
-    : '+201001234567';
-  const city = escapeLatexClient(
-    `${profile.residence_and_mobility.current_residence.city}, ${profile.residence_and_mobility.current_residence.country}`
-  );
-  const cleanedTarget = cleanTargetJobTitle(jobTitle, persona?.target_title || 'AI & Data Engineer');
+    : '';
+  const cityParts = [
+    profile.residence_and_mobility.current_residence.city,
+    profile.residence_and_mobility.current_residence.country,
+  ].filter(Boolean);
+  const city = escapeLatexClient(cityParts.join(', '));
+  const cleanedTarget = cleanTargetJobTitle(jobTitle, persona?.target_title || 'Candidate');
   const memTexts = getActiveMemoryTexts();
   const isTitleVerified =
     !jobTitle ||
@@ -383,62 +385,33 @@ export function synthesizeLatexClient(
         .some((c) => c && c.toLowerCase().includes(cleanedTarget.toLowerCase())))) ||
     memTexts.some((m) => m.toLowerCase().includes(cleanedTarget.toLowerCase()));
   const roleTitle = escapeLatexClient(
-    isTitleVerified ? cleanedTarget : persona?.target_title || 'AI & Data Engineer'
+    isTitleVerified ? cleanedTarget : persona?.target_title || 'Candidate'
   );
-  const summary = escapeLatexClient(
-    stripLeadingRoleFromBioClient(persona?.summary_bio) ||
-      'with a proven track record in designing, training, and deploying production Machine Learning and Data Engineering systems, building scalable Python/FastAPI pipelines, and orchestrating LLM/RAG and analytics workflows.'
-  );
-  const coreSkills = escapeLatexClient((persona?.skills_and_tools.core_skills || ['Python', 'SQL', 'PyTorch']).join(', '));
+  const summary = escapeLatexClient(stripLeadingRoleFromBioClient(persona?.summary_bio) || '');
+  const coreSkills = escapeLatexClient((persona?.skills_and_tools.core_skills || []).join(', '));
   const languagesList = escapeLatexClient(
-    (persona?.skills_and_tools.programming_languages || ['Python', 'SQL']).join(', ')
+    (persona?.skills_and_tools.programming_languages || []).join(', ')
   );
   const frameworks = escapeLatexClient(
-    (persona?.skills_and_tools.frameworks_and_libraries || ['FastAPI', 'Pandas', 'Scikit-Learn']).join(', ')
+    (persona?.skills_and_tools.frameworks_and_libraries || []).join(', ')
   );
   const tools = escapeLatexClient(
-    (persona?.skills_and_tools.tools_and_platforms || ['Docker', 'PostgreSQL', 'Git']).join(', ')
+    (persona?.skills_and_tools.tools_and_platforms || []).join(', ')
   );
 
-  const exp = persona?.experience_highlights[0] || {
-    company: 'Swvl',
-    role: 'Data Scientist',
-    start_date: '2022-08',
-    end_date: 'Present',
-    location: 'Cairo, Egypt',
-    achievements: [
-      'Built a dynamic route pricing regression model that improved ride margins by 7.4%.',
-      'Deployed production sentiment analysis model processing 50k+ user reviews monthly.',
-    ],
-  };
-
-  const bulletsToRender = tailoredBullets && tailoredBullets.length > 0 ? tailoredBullets : exp.achievements;
+  const exp = persona?.experience_highlights[0];
+  const bulletsToRender =
+    tailoredBullets && tailoredBullets.length > 0 ? tailoredBullets : exp?.achievements || [];
   const bulletLines = bulletsToRender.map((b) => `    \\resumeItem{${escapeLatexClient(b)}}`).join('\n');
 
-  const prj = persona?.featured_projects[0] || {
-    name: 'Customer Churn Early-Warning Predictor',
-    tech_stack: ['Python', 'XGBoost', 'FastAPI', 'PostgreSQL'],
-    summary: 'Trained and deployed an XGBoost pipeline predicting user churn with 88% ROC-AUC.',
-  };
+  const prj = persona?.featured_projects[0];
+  const edu = profile.education[0];
+  const cert = persona?.certifications?.[0];
 
-  const edu = profile.education[0] || {
-    institution: 'Cairo University',
-    degree: 'B.S. in Computer Science',
-    field_of_study: 'Information Systems',
-    graduation_year: 2021,
-    grade_or_gpa: '3.11/4',
-  };
-
-  const cert = persona?.certifications?.[0] || {
-    name: 'Deep Learning Specialization',
-    issuer: 'Coursera / DeepLearning.AI',
-    issue_date: 'Mar 2022',
-  };
-
-  const linkedinUrl = escapeLatexClient(profile.personal_info.links.linkedin || 'https://linkedin.com/in/candidate');
-  const githubUrl = escapeLatexClient(profile.personal_info.links.github || 'https://github.com/candidate');
+  const linkedinUrl = escapeLatexClient(profile.personal_info.links.linkedin || '');
+  const githubUrl = escapeLatexClient(profile.personal_info.links.github || '');
   const githubDisplay = escapeLatexClient(
-    (profile.personal_info.links.github || 'github.com/candidate').replace(/^https?:\/\/(www\.)?/, '')
+    (profile.personal_info.links.github || '').replace(/^https?:\/\/(www\.)?/, '')
   );
 
   const wrapKeepTogether = (lines: string[], trailingSpace = '8pt'): string[] =>
@@ -451,85 +424,98 @@ export function synthesizeLatexClient(
       '%----------HEADING----------',
       '\\begin{center}',
       `    {\\huge  ${name} | ${roleTitle}} \\\\ \\vspace{10pt}`,
-      `   ${city} \\\\ \\vspace{10pt}`,
-      `    \\small \\raisebox{-0.1\\height}\\faPhone\\ ${phone} ~ \\href{mailto:${email}}{\\raisebox{-0.2\\height}\\faEnvelope\\  \\underline{${email}}} ~ \\href{${linkedinUrl}}{\\raisebox{-0.2\\height}\\faLinkedin\\ \\underline{${name}}} ~ \\href{${githubUrl}}{\\raisebox{-0.2\\height}\\faGithub\\ \\underline{${githubDisplay}}}`,
+      ...(city ? [`   ${city} \\\\ \\vspace{10pt}`] : []),
+      `    \\small ${phone ? `\\raisebox{-0.1\\height}\\faPhone\\ ${phone}` : ''}${email ? ` ~ \\href{mailto:${email}}{\\raisebox{-0.2\\height}\\faEnvelope\\  \\underline{${email}}}` : ''}${linkedinUrl ? ` ~ \\href{${linkedinUrl}}{\\raisebox{-0.2\\height}\\faLinkedin\\ \\underline{${name}}}` : ''}${githubUrl ? ` ~ \\href{${githubUrl}}{\\raisebox{-0.2\\height}\\faGithub\\ \\underline{${githubDisplay}}}` : ''}`,
       '    \\vspace{10pt}',
       '\\end{center}',
       '',
     ],
     profile: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '\\begin{justify}',
-        `\\textbf{${roleTitle}} ${summary}`,
-        '\\end{justify}',
-      ]),
+      summary
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '\\begin{justify}',
+            `\\textbf{${roleTitle}} ${summary}`,
+            '\\end{justify}',
+          ])
+        : [],
     experience: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '  \\resumeSubHeadingListStart',
-        '    \\resumeSubheading',
-        `      {${escapeLatexClient(exp.role)}, ${escapeLatexClient(exp.company)}}{${escapeLatexClient(exp.start_date)} -- ${escapeLatexClient(exp.end_date)}}`,
-        `      {${escapeLatexClient(exp.location)}}{{}}`,
-        '    \\textbf{Key achievements:}',
-        '      \\resumeItemListStart',
-        '            \\vspace{10pt}',
-        bulletLines,
-        '      \\resumeItemListEnd',
-        '  \\resumeSubHeadingListEnd',
-      ]),
+      exp
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '  \\resumeSubHeadingListStart',
+            '    \\resumeSubheading',
+            `      {${escapeLatexClient(exp.role)}, ${escapeLatexClient(exp.company)}}{${escapeLatexClient(exp.start_date)} -- ${escapeLatexClient(exp.end_date)}}`,
+            `      {${escapeLatexClient(exp.location)}}{{}}`,
+            ...(bulletLines
+              ? [
+                  '    \\textbf{Key achievements:}',
+                  '      \\resumeItemListStart',
+                  '            \\vspace{10pt}',
+                  bulletLines,
+                  '      \\resumeItemListEnd',
+                ]
+              : []),
+            '  \\resumeSubHeadingListEnd',
+          ])
+        : [],
     projects: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '    \\vspace{10pt}',
-        '    \\resumeSubHeadingListStart',
-        '      \\resumeProjectHeading',
-        `         {\\textbf{${escapeLatexClient(prj.name)}} $|$ \\emph{${escapeLatexClient(prj.tech_stack.join(', '))}}}{}`,
-        '          \\resumeItemListStart',
-        `            \\resumeItem{${escapeLatexClient(prj.summary)}}`,
-        '          \\resumeItemListEnd',
-        '    \\resumeSubHeadingListEnd',
-      ]),
+      prj
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '    \\vspace{10pt}',
+            '    \\resumeSubHeadingListStart',
+            '      \\resumeProjectHeading',
+            `         {\\textbf{${escapeLatexClient(prj.name)}} $|$ \\emph{${escapeLatexClient(prj.tech_stack.join(', '))}}}{}`,
+            '          \\resumeItemListStart',
+            `            \\resumeItem{${escapeLatexClient(prj.summary)}}`,
+            '          \\resumeItemListEnd',
+            '    \\resumeSubHeadingListEnd',
+          ])
+        : [],
     skills: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '\\begin{itemize}[leftmargin=0.15in, label={}]',
-        '    \\normalsize{\\item{',
-        `\\textbf{Core Competencies \\& Domain:} ${coreSkills} \\\\`,
-        '\\vspace{6pt}',
-        `\\textbf{Programming Languages \\& Core:} ${languagesList} \\\\`,
-        '\\vspace{6pt}',
-        `\\textbf{Frameworks \\& Libraries:} ${frameworks} \\\\`,
-        '\\vspace{6pt}',
-        `\\textbf{MLOps, Cloud \\& Platforms:} ${tools} \\\\`,
-        '    }}',
-        '\\end{itemize}',
-      ]),
+      coreSkills || languagesList || frameworks || tools
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '\\begin{itemize}[leftmargin=0.15in, label={}]',
+            '    \\normalsize{\\item{',
+            ...(coreSkills ? [`\\textbf{Core Competencies \\& Domain:} ${coreSkills} \\\\`, '\\vspace{6pt}'] : []),
+            ...(languagesList ? [`\\textbf{Programming Languages \\& Core:} ${languagesList} \\\\`, '\\vspace{6pt}'] : []),
+            ...(frameworks ? [`\\textbf{Frameworks \\& Libraries:} ${frameworks} \\\\`, '\\vspace{6pt}'] : []),
+            ...(tools ? [`\\textbf{MLOps, Cloud \\& Platforms:} ${tools} \\\\`] : []),
+            '    }}',
+            '\\end{itemize}',
+          ])
+        : [],
     education: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '  \\resumeSubHeadingListStart',
-        '    \\resumeSubheading',
-        `      {${escapeLatexClient(edu.degree)}${edu.field_of_study ? ` - ${escapeLatexClient(edu.field_of_study)}` : ''}}{${edu.graduation_year || 2021}}`,
-        `      {${escapeLatexClient(edu.institution)}}{${city}}`,
-        '  \\resumeSubHeadingListEnd',
-        ...(edu.grade_or_gpa ? [`  Grade: ${escapeLatexClient(edu.grade_or_gpa)}`] : []),
-      ]),
+      edu
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '  \\resumeSubHeadingListStart',
+            '    \\resumeSubheading',
+            `      {${escapeLatexClient(edu.degree)}${edu.field_of_study ? ` - ${escapeLatexClient(edu.field_of_study)}` : ''}}{${edu.graduation_year || ''}}`,
+            `      {${escapeLatexClient(edu.institution)}}{${city}}`,
+            '  \\resumeSubHeadingListEnd',
+            ...(edu.grade_or_gpa ? [`  Grade: ${escapeLatexClient(edu.grade_or_gpa)}`] : []),
+          ])
+        : [],
     certificates: (title) =>
-      wrapKeepTogether([
-        `%-----------${escapeLatexClient(title)}-----------`,
-        `\\section{${escapeLatexClient(title)}}`,
-        '  \\resumeSubHeadingListStart',
-        '    \\resumeSubheading',
-        `      {${escapeLatexClient(cert.issuer)}}{{}}`,
-        `      {${escapeLatexClient(cert.name)}}{${escapeLatexClient(cert.issue_date || '')}}`,
-        '  \\resumeSubHeadingListEnd',
-      ]),
+      cert
+        ? wrapKeepTogether([
+            `%-----------${escapeLatexClient(title)}-----------`,
+            `\\section{${escapeLatexClient(title)}}`,
+            '  \\resumeSubHeadingListStart',
+            '    \\resumeSubheading',
+            `      {${escapeLatexClient(cert.issuer)}}{{}}`,
+            `      {${escapeLatexClient(cert.name)}}{${escapeLatexClient(cert.issue_date || '')}}`,
+            '  \\resumeSubHeadingListEnd',
+          ])
+        : [],
     languages: (title) =>
       wrapKeepTogether([
         `%-----------${escapeLatexClient(title)}-----------`,
@@ -970,7 +956,7 @@ export const CvFitAPI = {
    */
   async tailorCv(
     req: CvFitCreateRequest,
-    candidateProfile: UserProfilePayload = SAMPLE_PROFILE
+    candidateProfile: UserProfilePayload = EMPTY_PROFILE
   ): Promise<{ data: CvFitDetail; isOffline: boolean }> {
     try {
       const styleCfg = loadCvStyleConfig();
@@ -1015,11 +1001,8 @@ export const CvFitAPI = {
         candidateProfile.career_personas.find((p) => p.persona_id === req.persona_id) ||
         candidateProfile.career_personas.find((p) => p.is_primary) ||
         candidateProfile.career_personas[0];
-      const skills = persona?.skills_and_tools?.core_skills?.slice(0, 4) || ['Python', 'SQL'];
-      const origBullets = persona?.experience_highlights[0]?.achievements || [
-        'Built a dynamic route pricing regression model that improved ride margins by 7.4%.',
-        'Deployed production sentiment analysis model processing 50k+ user reviews monthly.',
-      ];
+      const skills = persona?.skills_and_tools?.core_skills?.slice(0, 4) || [];
+      const origBullets = persona?.experience_highlights[0]?.achievements || [];
 
       // Zero-fabrication: offline fallback strictly preserves verified Master Profile bullets
       const tailoredBullets = [...origBullets];
@@ -1043,31 +1026,23 @@ export const CvFitAPI = {
         sectionPlan
       );
 
-      const diffs: BulletDiff[] = [
-        {
-          section: 'experience',
-          original_bullet: origBullets[0] || 'Built a dynamic route pricing regression model that improved ride margins by 7.4%.',
-          tailored_bullet: tailoredBullets[0],
-          rationale: `Surgically emphasized ${skills.slice(0, 2).join(' & ')} production architecture for ${req.job_title || 'target role'} at ${req.company_name || 'company'} while preserving verified 7.4% margin lift.`,
-        },
-        {
-          section: 'experience',
-          original_bullet: origBullets[1] || 'Deployed production sentiment analysis model processing 50k+ user reviews monthly.',
-          tailored_bullet: tailoredBullets[1],
-          rationale: `Aligned inference pipeline terminology with ${req.company_name || 'target'}'s competency requirements (${skills.slice(0, 3).join(', ')}).`,
-        },
-      ];
+      const diffs: BulletDiff[] = origBullets.slice(0, 2).map((bullet, idx) => ({
+        section: 'experience',
+        original_bullet: bullet,
+        tailored_bullet: tailoredBullets[idx] || bullet,
+        rationale: `Aligned verified experience with ${req.company_name || 'target'}'s competency requirements (${skills.slice(0, 3).join(', ') || 'core stack'}).`,
+      }));
 
       const fallbackDetail: CvFitDetail = {
         doc_id: docId,
         profile_id: req.profile_id || 1,
-        persona_id: req.persona_id || persona?.persona_id || 'data_scientist_track',
+        persona_id: req.persona_id || persona?.persona_id || 'primary_track',
         job_id: req.job_id,
         status: 'completed',
         generation_mode: 'llm',
         tailoring_applied: true,
-        job_title: req.job_title || 'Lead Data Scientist',
-        company_name: req.company_name || 'Swvl',
+        job_title: req.job_title || 'Target Role',
+        company_name: req.company_name || 'Target Company',
         company_website_url: req.company_website_url,
         company_about_text: req.company_about_text,
         job_description_text: req.job_description_text,
@@ -1203,7 +1178,7 @@ export const CvFitAPI = {
 
     const rawLatex =
       fullDoc?.tailored_latex_content ||
-      synthesizeLatexClient(SAMPLE_PROFILE, doc.persona_id, undefined, doc.job_title, doc.company_name);
+      synthesizeLatexClient(EMPTY_PROFILE, doc.persona_id, undefined, doc.job_title, doc.company_name);
     const latex = unwrapParagraphTextMacrosClient(rawLatex);
 
     const blob =

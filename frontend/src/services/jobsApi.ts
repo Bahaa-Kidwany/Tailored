@@ -2,7 +2,7 @@
  * Jobs API Client for Tailored Job Radar & Automated Ingestion
  */
 
-import { apiFetchRaw, getAccessToken } from './apiClient';
+import { ApiError, apiFetchRaw, getAccessToken } from './apiClient';
 
 export interface JobItem {
   id: number;
@@ -135,164 +135,62 @@ export interface JobFilters {
   skip?: number;
 }
 
-// Fallback high-quality curated dataset for offline resilience
-const FALLBACK_RADAR_JOBS: JobItem[] = [
-  {
-    id: 101,
-    source_id: 'linkedin_mena_101',
-    title: 'Lead Data Scientist (Dynamic Pricing & Fleet Optimization)',
-    company_name: 'Swvl',
-    location: 'Cairo, Egypt (Hybrid)',
-    url: 'https://www.linkedin.com/jobs/view/3920192801',
-    raw_description:
-      'Swvl is seeking a Lead Data Scientist to build dynamic route pricing regression models and predictive demand forecasting algorithms. You will work with Python, PyTorch, SQL, and FastAPI. Experience deploying ML microservices using Docker and PostgreSQL required. 3+ years experience.',
-    fit_score: 94.2,
-    is_high_match: true,
-    source_type: 'linkedin',
-    parsed_skills: ['Python', 'PyTorch', 'SQL', 'FastAPI', 'Docker', 'PostgreSQL'],
-    responsibilities: [
-      'Architect dynamic route pricing algorithms',
-      'Deploy low-latency inference endpoints with FastAPI',
-      'Optimize fleet capacity using predictive regression',
-    ],
-    location_type: 'Hybrid',
-    created_at: new Date().toISOString(),
-  },
-  {
-    id: 102,
-    source_id: 'linkedin_mena_102',
-    title: 'Senior Machine Learning Engineer (Search & Recommendations)',
-    company_name: 'Noon',
-    location: 'Riyadh, Saudi Arabia',
-    url: 'https://www.linkedin.com/jobs/view/3920192802',
-    raw_description:
-      'Join Noon in Riyadh as a Senior ML Engineer. We are designing high-throughput product recommendation engines and customer churn early-warning predictors. Tech stack: Python, PyTorch, HuggingFace, Docker, FastAPI, and PostgreSQL. 3+ years experience. Competitive tax-free package.',
-    fit_score: 89.5,
-    is_high_match: true,
-    source_type: 'linkedin',
-    parsed_skills: ['Machine Learning', 'Python', 'PyTorch', 'HuggingFace', 'Docker', 'FastAPI'],
-    responsibilities: [
-      'Scale product search and personalized recommendation models',
-      'Build feature stores and continuous ML training pipelines',
-      'Deploy real-time inference containers on Kubernetes',
-    ],
-    location_type: 'On-site',
-    created_at: new Date(Date.now() - 3600000 * 4).toISOString(),
-  },
-  {
-    id: 103,
-    source_id: 'wuzzuf_mena_103',
-    title: 'Senior Product Data Analyst (Cross-functional Growth)',
-    company_name: 'Fawry Fintech',
-    location: 'Cairo, Egypt',
-    url: 'https://wuzzuf.net/jobs/p/fawry-data-analyst-103',
-    raw_description:
-      'Fawry is hiring a Senior Product Data Analyst to transform relational database transactions into executive decision dashboards. Must be fluent in complex SQL, PostgreSQL, Python (Pandas), Tableau, and Power BI. Experience formulating KPI metrics and cohort retention analyses required.',
-    fit_score: 86.8,
-    is_high_match: true,
-    source_type: 'wuzzuf',
-    parsed_skills: ['SQL', 'PostgreSQL', 'Python', 'Pandas', 'Tableau', 'Power BI'],
-    responsibilities: [
-      'Formulate executive growth metrics and cohort retention models',
-      'Write optimized analytical SQL queries over multi-terabyte tables',
-      'Design executive Tableau and Metabase business intelligence dashboards',
-    ],
-    location_type: 'Hybrid',
-    created_at: new Date(Date.now() - 3600000 * 8).toISOString(),
-  },
-  {
-    id: 104,
-    source_id: 'linkedin_mena_104',
-    title: 'Staff AI & Inference Systems Engineer',
-    company_name: 'Datadog',
-    location: 'Worldwide (Remote)',
-    url: 'https://www.linkedin.com/jobs/view/3920192804',
-    raw_description:
-      'Datadog is looking for a Staff AI Engineer to optimize production LLM inference pipelines, RAG systems, and vector search backends using Python, FastAPI, Docker, and PyTorch. 100% remote worldwide.',
-    fit_score: 79.4,
-    is_high_match: false,
-    source_type: 'linkedin',
-    parsed_skills: ['Python', 'FastAPI', 'Docker', 'PyTorch', 'RAG', 'Vector Search'],
-    responsibilities: [
-      'Optimize latency for distributed inference endpoints',
-      'Implement telemetry and observability for AI pipelines',
-    ],
-    location_type: 'Remote',
-    created_at: new Date(Date.now() - 3600000 * 18).toISOString(),
-  },
-  {
-    id: 105,
-    source_id: 'wuzzuf_mena_105',
-    title: 'AI & Computer Vision Specialist',
-    company_name: 'Vodafone Intelligent Solutions (_VOIS)',
-    location: 'Cairo, Egypt',
-    url: 'https://wuzzuf.net/jobs/p/vois-computer-vision-105',
-    raw_description:
-      '_VOIS is expanding our core AI center of excellence. Looking for an AI Specialist skilled in Deep Learning, PyTorch, OpenCV, Python, and Docker containerization. 2-4 years experience. Hybrid work model.',
-    fit_score: 77.0,
-    is_high_match: false,
-    source_type: 'wuzzuf',
-    parsed_skills: ['Deep Learning', 'PyTorch', 'Python', 'Docker', 'OpenCV'],
-    responsibilities: [
-      'Develop computer vision models for automated document verification',
-      'Deploy PyTorch inference containers into enterprise clusters',
-    ],
-    location_type: 'Hybrid',
-    created_at: new Date(Date.now() - 3600000 * 24).toISOString(),
-  },
-  {
-    id: 106,
-    source_id: 'linkedin_mena_106',
-    title: 'Business Intelligence & Analytics Specialist',
-    company_name: 'Careem (Uber)',
-    location: 'Riyadh, Saudi Arabia',
-    url: 'https://www.linkedin.com/jobs/view/3920192806',
-    raw_description:
-      'Careem is looking for a BI Specialist to build real-time ride tracking and captain retention dashboards. Requirements: SQL, Power BI, Python, Metabase, and A/B Testing metric formulation. 2+ years experience in Riyadh.',
-    fit_score: 74.5,
-    is_high_match: false,
-    source_type: 'linkedin',
-    parsed_skills: ['SQL', 'Power BI', 'Python', 'Metabase', 'A/B Testing'],
-    responsibilities: [
-      'Build executive dashboards tracking captain earnings and fulfillment rates',
-      'Design experimentation A/B test frameworks for dispatching logic',
-    ],
-    location_type: 'On-site',
-    created_at: new Date(Date.now() - 3600000 * 32).toISOString(),
-  },
-];
+export interface RadarSearchQuotaInfo {
+  limit: number | null;
+  used: number;
+  remaining: number | null;
+  unlimited: boolean;
+}
 
 export const JobsAPI = {
   /**
    * Automatically derives queries from user profile and runs scraping + fit scoring
    */
-  async triggerAutoSearch(params: AutoSearchParams): Promise<{ jobs: JobItem[]; isOffline: boolean }> {
+  async triggerAutoSearch(
+    params: AutoSearchParams
+  ): Promise<{ jobs: JobItem[]; isOffline: boolean; quota?: RadarSearchQuotaInfo }> {
     try {
-      const res = await apiFetchRaw('/jobs/auto-search', {
+      const hasToken = Boolean(getAccessToken());
+      const res = await apiFetchRaw(hasToken ? '/jobs/auto-search' : '/explore/search', {
         method: 'POST',
         body: params,
         featureKey: 'jobs.radar.search',
+        skipAuth: !hasToken,
       });
+
+      if (res.status === 429) {
+        let payload: Record<string, unknown> = {};
+        try {
+          payload = await res.json();
+        } catch {
+          // ignore
+        }
+        throw new ApiError(
+          429,
+          (typeof payload.detail === 'string' && payload.detail) ||
+            'Daily search limit reached (5/5) for accounts without a Master Profile.',
+          {
+            error_code: 'RADAR_DAILY_LIMIT_REACHED',
+            ...payload,
+          }
+        );
+      }
 
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      const jobs = Array.isArray(data) ? data.map(normalizeServerJob) : [];
-      return { jobs, isOffline: false };
+      const rawJobs = Array.isArray(data) ? data : Array.isArray(data?.jobs) ? data.jobs : [];
+      const jobs = rawJobs.map(normalizeServerJob);
+      return {
+        jobs,
+        isOffline: false,
+        quota: data && !Array.isArray(data) && data.quota ? (data.quota as RadarSearchQuotaInfo) : undefined,
+      };
     } catch (err) {
-      console.warn('Backend auto-search unreachable. Using curated local dataset:', err);
-      // Filter fallback jobs if query or location specified
-      let filtered = [...FALLBACK_RADAR_JOBS];
-      if (params.source && params.source !== 'all') {
-        const src = params.source.toLowerCase();
-        filtered = filtered.filter((j) => j.source_type.toLowerCase() === src);
+      if (err instanceof ApiError && err.status === 429) {
+        throw err;
       }
-      if (params.query) {
-        const q = params.query.toLowerCase();
-        filtered = filtered.filter(
-          (j) => j.title.toLowerCase().includes(q) || j.company_name.toLowerCase().includes(q)
-        );
-      }
-      return { jobs: filtered.length > 0 ? filtered : FALLBACK_RADAR_JOBS, isOffline: true };
+      console.warn('Backend auto-search unreachable:', err);
+      return { jobs: [], isOffline: true };
     }
   },
 
@@ -312,15 +210,8 @@ export const JobsAPI = {
       return { job: normalizeServerJob(data), isOffline: false };
     } catch (err) {
       console.warn('Backend URL ingestion unavailable, resolving via local heuristics:', err);
-      // Fallback matching against curated dataset or synthesizing a job item
-      const clean = params.url.toLowerCase();
-      const existing = FALLBACK_RADAR_JOBS.find(
-        (j) => j.url.toLowerCase() === clean || clean.includes(j.url.toLowerCase())
-      );
-      if (existing) {
-        return { job: existing, isOffline: true };
-      }
 
+      const clean = params.url.toLowerCase();
       // Synthesize clean fallback job item
       const isLinkedinPost =
         clean.includes('/posts/') ||
@@ -454,24 +345,7 @@ export const JobsAPI = {
       const jobs = Array.isArray(data) ? data.map(normalizeServerJob) : [];
       return { jobs, isOffline: false };
     } catch {
-      let filtered = [...FALLBACK_RADAR_JOBS];
-      if (filters.query) {
-        const q = filters.query.toLowerCase();
-        filtered = filtered.filter(
-          (j) => j.title.toLowerCase().includes(q) || j.company_name.toLowerCase().includes(q)
-        );
-      }
-      if (filters.location && filters.location !== 'all') {
-        const loc = filters.location.toLowerCase();
-        filtered = filtered.filter((j) => j.location.toLowerCase().includes(loc));
-      }
-      if (filters.min_score) {
-        filtered = filtered.filter((j) => j.fit_score >= (filters.min_score || 0));
-      }
-      if (filters.source && filters.source !== 'all') {
-        filtered = filtered.filter((j) => j.source_type.toLowerCase() === filters.source?.toLowerCase());
-      }
-      return { jobs: filtered, isOffline: true };
+      return { jobs: [], isOffline: true };
     }
   },
 
@@ -486,7 +360,19 @@ export const JobsAPI = {
       const raw = await res.json();
       return normalizeServerJob(raw);
     } catch {
-      return FALLBACK_RADAR_JOBS.find((j) => j.id === id) || null;
+      return null;
+    }
+  },
+
+  async listInterest(): Promise<JobItem[]> {
+    if (!getAccessToken()) return [];
+    try {
+      const res = await apiFetchRaw('/interest');
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data) ? data.map(normalizeServerJob) : [];
+    } catch {
+      return [];
     }
   },
 

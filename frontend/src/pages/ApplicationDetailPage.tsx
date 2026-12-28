@@ -3,7 +3,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { AtelierFrenchCurveBackdrop, EmptyState, FitDial } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { evaluateAllPersonas } from '../utils/fitEngine';
 import { cleanCompanyName, cleanTargetJobTitle, CvFitAPI } from '../services/cvFitApi';
 import { type PipelineStatus } from '../services/pipelineStorage';
@@ -37,7 +37,7 @@ export const ApplicationDetailPage: React.FC = () => {
   const targetId = idMatch ? idMatch[1] : pipelineItems[0]?.id;
   const item = pipelineItems.find((p) => p.id === targetId) || pipelineItems[0];
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const extras = item ? pipelineExtras[item.id] || { rounds: [] } : { rounds: [] };
 
   const [emailInput, setEmailInput] = useState(item?.recruiter_email || '');

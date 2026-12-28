@@ -174,204 +174,52 @@ export function isProfileEmpty(profile: FullProfileResponse | null): boolean {
 
 const LOCAL_STORAGE_KEY = 'tailored_profiles_fallback_v1';
 
-// Sample Master Profile for 1-Click Prefill (Ahmed El-Sayed)
-export const SAMPLE_PROFILE: UserProfilePayload = {
-  version: '1.1.0',
-  personal_info: {
-    full_name: 'Ahmed El-Sayed',
-    primary_email: 'ahmed.elsayed@example.com',
-    contact_numbers: [
-      {
-        country_code: 'EG',
-        dial_code: '+20',
-        phone_number: '1001234567',
-        is_primary: true,
-        label: 'Egypt Mobile (Primary)',
-      },
-      {
-        country_code: 'SA',
-        dial_code: '+966',
-        phone_number: '501234567',
-        is_primary: false,
-        label: 'Saudi Mobile (Zain SIM for Gulf HR)',
-      },
-    ],
-    links: {
-      linkedin: 'https://linkedin.com/in/ahmed-elsayed',
-      github: 'https://github.com/ahmed-elsayed',
-      portfolio: 'https://ahmedelsayed.dev',
+export function createEmptyPersona(id: string = 'primary_track'): CareerPersona {
+  return {
+    persona_id: id,
+    target_title: '',
+    alternative_titles: [],
+    is_primary: true,
+    seniority_level: 'Mid-Level',
+    years_of_experience: 0,
+    summary_bio: '',
+    skills_and_tools: {
+      core_skills: [],
+      programming_languages: [],
+      frameworks_and_libraries: [],
+      tools_and_platforms: [],
     },
-  },
-  residence_and_mobility: {
-    current_residence: {
-      city: 'Cairo',
-      country: 'Egypt',
+    experience_highlights: [],
+    featured_projects: [],
+    certifications: [],
+  };
+}
+
+export function createEmptyProfile(opts?: { includeBlankPersona?: boolean }): UserProfilePayload {
+  return {
+    version: '1.1.0',
+    personal_info: {
+      full_name: '',
+      primary_email: '',
+      contact_numbers: [],
+      links: {},
     },
-    willing_to_relocate: true,
-    target_locations: [
-      {
-        location_id: 'loc_cairo',
-        city: 'Cairo',
-        country: 'Egypt',
-        work_modes: ['Hybrid', 'Remote'],
-        is_active_for_search: true,
+    residence_and_mobility: {
+      current_residence: {
+        city: '',
+        country: '',
       },
-      {
-        location_id: 'loc_riyadh',
-        city: 'Riyadh',
-        country: 'Saudi Arabia',
-        work_modes: ['On-site', 'Hybrid', 'Remote'],
-        is_active_for_search: true,
-      },
-      {
-        location_id: 'loc_remote',
-        city: 'Remote',
-        country: 'Global',
-        work_modes: ['Remote'],
-        is_active_for_search: true,
-      },
-    ],
-  },
-  education: [
-    {
-      institution: 'Cairo University',
-      degree: 'B.S. in Computer Science',
-      field_of_study: 'Information Systems',
-      graduation_year: 2021,
-      grade_or_gpa: 'Very Good (Honor)',
+      willing_to_relocate: false,
+      target_locations: [],
     },
-  ],
-  languages: [
-    { language: 'Arabic', proficiency: 'Native' },
-    { language: 'English', proficiency: 'Professional Working' },
-  ],
-  career_personas: [
-    {
-      persona_id: 'data_scientist_track',
-      target_title: 'Data Scientist',
-      alternative_titles: ['Machine Learning Engineer', 'AI Engineer'],
-      is_primary: true,
-      seniority_level: 'Mid-Level',
-      years_of_experience: 3,
-      summary_bio:
-        'Data Scientist with 3+ years building predictive ML models, NLP pipelines, and production inference APIs with Python, PyTorch, and Docker.',
-      skills_and_tools: {
-        core_skills: ['Machine Learning', 'Deep Learning', 'NLP', 'Feature Engineering', 'A/B Testing'],
-        programming_languages: ['Python', 'SQL', 'R'],
-        frameworks_and_libraries: ['PyTorch', 'Scikit-Learn', 'Pandas', 'FastAPI'],
-        tools_and_platforms: ['Docker', 'MLflow', 'PostgreSQL', 'Git'],
-      },
-      experience_highlights: [
-        {
-          company: 'Swvl',
-          role: 'Data Scientist',
-          start_date: '2022-08',
-          end_date: 'Present',
-          location: 'Cairo, Egypt',
-          achievements: [
-            'Built a dynamic route pricing regression model that improved ride margins by 7.4%.',
-            'Deployed production sentiment analysis model processing 50k+ user reviews monthly.',
-          ],
-        },
-      ],
-      featured_projects: [
-        {
-          name: 'Customer Churn Early-Warning Predictor',
-          tech_stack: ['Python', 'XGBoost', 'FastAPI', 'PostgreSQL'],
-          summary: 'Trained and deployed an XGBoost pipeline predicting user churn with 88% ROC-AUC.',
-          link: 'https://github.com/ahmed-elsayed/churn-predictor',
-        },
-      ],
-      certifications: [
-        {
-          name: 'Deep Learning Specialization',
-          issuer: 'DeepLearning.AI',
-          issue_date: '2022-03',
-        },
-      ],
-    },
-    {
-      persona_id: 'data_analyst_track',
-      target_title: 'Data Analyst',
-      alternative_titles: ['Business Intelligence Analyst', 'Product Analyst'],
-      is_primary: false,
-      seniority_level: 'Mid-Level',
-      years_of_experience: 3,
-      summary_bio:
-        'Analytical problem solver skilled in transforming complex relational databases into executive decision dashboards using SQL, Tableau, and Power BI.',
-      skills_and_tools: {
-        core_skills: ['Exploratory Data Analysis', 'Cohort Analysis', 'KPI Metric Formulation'],
-        programming_languages: ['SQL (PostgreSQL, BigQuery)', 'Python'],
-        frameworks_and_libraries: ['Pandas', 'Matplotlib', 'Seaborn'],
-        tools_and_platforms: ['Power BI', 'Tableau', 'Excel', 'Metabase'],
-      },
-      experience_highlights: [
-        {
-          company: 'Swvl',
-          role: 'Product Data Analyst (Cross-functional)',
-          start_date: '2022-08',
-          end_date: 'Present',
-          location: 'Cairo, Egypt',
-          achievements: [
-            'Designed executive daily active rider dashboard in Metabase.',
-            'Wrote optimized PostgreSQL queries reducing reporting ETL runtimes by 42%.',
-          ],
-        },
-      ],
-      featured_projects: [
-        {
-          name: 'E-Commerce Cohort Retention & LTV Dashboard',
-          tech_stack: ['SQL', 'Power BI', 'Python'],
-          summary: 'Built end-to-end dashboard tracking customer lifetime value (LTV) and 30-day retention.',
-          link: 'https://github.com/ahmed-elsayed/retention-bi-dashboard',
-        },
-      ],
-      certifications: [
-        {
-          name: 'Google Data Analytics Professional Certificate',
-          issuer: 'Google',
-          issue_date: '2021-11',
-        },
-      ],
-    },
-  ],
-  custom_sections: [
-    {
-      id: 'sec_publications',
-      section_title: 'Publications & Research Papers',
-      section_type: 'items',
-      items: [
-        {
-          id: 'pub_1',
-          title: 'Dynamic Route Pricing via Constrained Reinforcement Learning',
-          subtitle: 'IEEE Transactions on Intelligent Transportation Systems',
-          date: '2023',
-          location_or_link: 'https://doi.org/10.1109/TITS.2023.101',
-          description: 'Lead author on novel pricing algorithms deployed across high-density Cairo commuter corridors.',
-          bullet_points: [
-            'Evaluated real-world route efficiency gains across 50,000+ daily commuter trips.',
-          ],
-        },
-      ],
-    },
-    {
-      id: 'sec_awards',
-      section_title: 'Honors & Awards',
-      section_type: 'items',
-      items: [
-        {
-          id: 'award_1',
-          title: 'First Place - National AI & FinTech Hackathon',
-          subtitle: 'Ministry of Communications & Information Technology (MCIT)',
-          date: '2023',
-          location_or_link: 'Cairo, Egypt',
-          description: 'Awarded first prize out of 120 regional teams for predictive credit scoring model.',
-          bullet_points: [],
-        },
-      ],
-    },
-  ],
-};
+    education: [],
+    languages: [],
+    career_personas: opts?.includeBlankPersona ? [createEmptyPersona()] : [],
+    custom_sections: [],
+  };
+}
+
+export const EMPTY_PROFILE: UserProfilePayload = createEmptyProfile();
 
 // LocalStorage helpers for offline resiliency
 function getLocalProfiles(): FullProfileResponse[] {
@@ -490,7 +338,7 @@ export const ProfileAPI = {
       const res = await apiFetchRaw('/profiles/me');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const item = await res.json();
-      const prof: UserProfilePayload = item.profile || SAMPLE_PROFILE;
+      const prof: UserProfilePayload = item.profile || createEmptyProfile();
       const primaryPersona =
         prof.career_personas?.find((p) => p.is_primary) || prof.career_personas?.[0];
       const summary: ProfileSummary = {
@@ -537,7 +385,7 @@ export const ProfileAPI = {
       const item = await res.json();
       return {
         id: item.id || id || 1,
-        profile: item.profile || SAMPLE_PROFILE,
+        profile: item.profile || createEmptyProfile(),
       };
     } catch {
       const local = getLocalProfiles();

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop } from '../brand/BrandElements';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { AuthAPI, type PrivacyConsentsPayload } from '../services/authApi';
 import { AgentAPI, type BehavioralMemoryFact, type ProactiveSuggestion } from '../services/agentApi';
 import { ApiError, getAccessToken } from '../services/apiClient';
@@ -264,7 +264,7 @@ export const AccountSettingsPage: React.FC = () => {
         // fallback to client JSON export below
       }
     }
-    const payload = JSON.stringify(currentProfile?.profile || SAMPLE_PROFILE, null, 2);
+    const payload = JSON.stringify(currentProfile?.profile || EMPTY_PROFILE, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

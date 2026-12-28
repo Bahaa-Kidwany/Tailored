@@ -4,7 +4,7 @@ import { AtelierFrenchCurveBackdrop } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
 import {
   ProfileAPI,
-  SAMPLE_PROFILE,
+  createEmptyProfile,
   type CareerPersona,
   type UserProfilePayload,
 } from '../services/profileApi';
@@ -115,7 +115,9 @@ export const MasterProfilePage: React.FC = () => {
     useWorkspace();
 
   const [draft, setDraft] = useState<UserProfilePayload>(() =>
-    JSON.parse(JSON.stringify(currentProfile?.profile || SAMPLE_PROFILE))
+    currentProfile?.profile
+      ? JSON.parse(JSON.stringify(currentProfile.profile))
+      : createEmptyProfile({ includeBlankPersona: true })
   );
   const [section, setSection] = useState<VaultSection>('personas');
   const [isDirty, setIsDirty] = useState(false);
@@ -187,7 +189,11 @@ export const MasterProfilePage: React.FC = () => {
   };
 
   const handleDiscard = () => {
-    setDraft(JSON.parse(JSON.stringify(currentProfile?.profile || SAMPLE_PROFILE)));
+    setDraft(
+      currentProfile?.profile
+        ? JSON.parse(JSON.stringify(currentProfile.profile))
+        : createEmptyProfile({ includeBlankPersona: true })
+    );
     setIsDirty(false);
     pushToast('Discarded unsaved changes.');
   };

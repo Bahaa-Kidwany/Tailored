@@ -1,10 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
   ProfileAPI,
-  SAMPLE_PROFILE,
+  EMPTY_PROFILE,
+  isProfileEmpty,
   type FullProfileResponse,
   type UserProfilePayload,
 } from '../services/profileApi';
+import {
+  consumeNoProfileSearchQuota,
+  getNoProfileSearchQuota,
+  NO_PROFILE_DAILY_SEARCH_LIMIT,
+  syncNoProfileSearchQuotaFromServer,
+} from '../utils/radarSearchQuota';
 import { JobsAPI, extractEmail, type JobItem } from '../services/jobsApi';
 import {
   CvFitAPI,
@@ -178,6 +185,19 @@ export interface OutOfCreditsState {
   onResume: () => void;
 }
 
+export interface ProfilePromptState {
+  actionLabel: string;
+  description?: string;
+}
+
+export interface RadarSearchQuotaState {
+  used: number;
+  limit: number;
+  remaining: number;
+  exhausted: boolean;
+  unlimited: boolean;
+}
+
 export interface InterviewRoundNote {
   id: string;
   round: string;
@@ -233,150 +253,6 @@ export function isValidAppPath(pathname: string): boolean {
   return false;
 }
 
-const DEFAULT_SAMPLE_JOBS: JobItem[] = [
-  {
-    id: 101,
-    source_id: 'linkedin_mena_101',
-    title: 'Lead Data Scientist (Dynamic Pricing & Fleet Optimization)',
-    company_name: 'Swvl',
-    location: 'Cairo, Egypt (Hybrid)',
-    url: 'https://www.linkedin.com/jobs/view/3920192801',
-    raw_description:
-      'Swvl is seeking a Lead Data Scientist to build dynamic route pricing regression models and predictive demand forecasting algorithms with Python, PyTorch, SQL, FastAPI, Docker, PostgreSQL, and AWS ECS. 3+ years production ML experience.',
-    fit_score: 94.2,
-    is_high_match: true,
-    source_type: 'linkedin',
-    parsed_skills: ['Python', 'PyTorch', 'SQL', 'FastAPI', 'Docker', 'PostgreSQL', 'AWS ECS'],
-    responsibilities: [
-      'Architect dynamic route pricing regression engines across Cairo and MENA corridors',
-      'Deploy low-latency FastAPI inference endpoints on containerized clusters',
-      'Optimize fleet capacity and utilization with predictive demand models',
-    ],
-    location_type: 'Hybrid',
-    created_at: new Date().toISOString(),
-  },
-  {
-    id: 102,
-    source_id: 'linkedin_mena_102',
-    title: 'Senior Machine Learning Engineer (Search & Recommendations)',
-    company_name: 'Noon',
-    location: 'Riyadh, Saudi Arabia',
-    url: 'https://www.linkedin.com/jobs/view/3920192802',
-    raw_description:
-      'Join Noon in Riyadh as a Senior Machine Learning Engineer designing product search ranking and personalized recommendation engines using Python, PyTorch, HuggingFace, Docker, FastAPI, and Kubernetes. 4+ years experience.',
-    fit_score: 89.5,
-    is_high_match: true,
-    source_type: 'linkedin',
-    parsed_skills: ['Python', 'PyTorch', 'HuggingFace', 'FastAPI', 'Docker', 'Kubernetes'],
-    responsibilities: [
-      'Scale real-time search ranking and personalized product recommendation services',
-      'Build feature stores and continuous model evaluation pipelines',
-      'Deploy inference containers across high-throughput GCC retail traffic',
-    ],
-    location_type: 'On-site',
-    created_at: new Date(Date.now() - 3600000 * 5).toISOString(),
-  },
-  {
-    id: 103,
-    source_id: 'wuzzuf_mena_103',
-    title: 'Senior Product Data Analyst (Cross-Functional Growth)',
-    company_name: 'Fawry Fintech',
-    location: 'Cairo, Egypt',
-    url: 'https://wuzzuf.net/jobs/p/fawry-senior-product-data-analyst',
-    raw_description:
-      'Fawry is hiring a Senior Product Data Analyst to drive merchant conversion telemetry, cohort experiments, SQL warehousing, Python analytics, and executive KPI reporting across digital payments.',
-    fit_score: 82.0,
-    is_high_match: false,
-    source_type: 'wuzzuf',
-    parsed_skills: ['SQL', 'Python', 'PostgreSQL', 'Data Analytics', 'A/B Testing'],
-    responsibilities: [
-      'Own merchant payment funnel analytics and cohort retention metrics',
-      'Partner with product squads to design A/B experiments and statistical evaluations',
-    ],
-    location_type: 'On-site',
-    created_at: new Date(Date.now() - 3600000 * 24).toISOString(),
-  },
-  {
-    id: 104,
-    source_id: 'linkedin_post_recruiter_104',
-    title: 'Senior AI Systems Engineer (Direct Recruiter Post)',
-    company_name: 'TechStart MENA',
-    location: 'Remote (Egypt / KSA)',
-    url: 'https://www.linkedin.com/feed/update/urn:li:activity:7192837465',
-    raw_description:
-      'Hiring immediately for a Senior AI Systems Engineer to build RAG evaluation harnesses, Python FastAPI orchestrators, and Dockerized LLM workflows. Send your tailored CV directly to sara.mansour@techstart-mena.io — 3+ years experience.',
-    fit_score: 88.4,
-    is_high_match: true,
-    source_type: 'recruiter_post',
-    parsed_skills: ['Python', 'FastAPI', 'Docker', 'PostgreSQL', 'LLMs'],
-    responsibilities: [
-      'Architect production LLM orchestration APIs and deterministic evaluation harnesses',
-      'Collaborate directly with founders on enterprise Gulf deployments',
-    ],
-    location_type: 'Remote',
-    created_at: new Date(Date.now() - 3600000 * 8).toISOString(),
-    recruiter_email: 'sara.mansour@techstart-mena.io',
-  },
-  {
-    id: 105,
-    source_id: 'custom_post_105',
-    title: 'Staff ML Platform Lead',
-    company_name: 'Instabug',
-    location: 'Cairo, Egypt (Hybrid)',
-    url: 'https://www.linkedin.com/posts/instabug_ml-platform-lead-activity-719991122',
-    raw_description:
-      'We are looking for a Staff ML Platform Lead to scale anomaly detection pipelines over mobile telemetry using Python, PyTorch, Ray, Kafka, and Docker. Apply directly at careers@instabug-demo.io.',
-    fit_score: 86.1,
-    is_high_match: true,
-    source_type: 'recruiter_post',
-    parsed_skills: ['Python', 'PyTorch', 'Ray', 'Kafka', 'Docker', 'SQL'],
-    responsibilities: [
-      'Lead real-time crash anomaly clustering across millions of daily SDK events',
-      'Mentor ML engineers on reproducible training and low-latency deployment',
-    ],
-    location_type: 'Hybrid',
-    created_at: new Date(Date.now() - 3600000 * 72).toISOString(),
-    recruiter_email: 'careers@instabug-demo.io',
-  },
-];
-
-const DEFAULT_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: 'notif_1',
-    category: 'match',
-    title: '94% Strong Fit: Swvl — Lead Data Scientist',
-    subtitle: 'Matched Python, PyTorch, FastAPI, SQL, Docker on Senior AI Engineer track.',
-    timestamp: '2h ago',
-    read: false,
-    jobId: 101,
-    actionLabel: 'Tailor CV · 1 cr',
-    targetPath: '/studio?job_id=101',
-  },
-  {
-    id: 'notif_2',
-    category: 'followup',
-    title: '7-Day Follow-Up Due: Instabug — Staff ML Platform Lead',
-    subtitle: 'Applied 8 days ago to careers@instabug-demo.io with no logged reply yet.',
-    timestamp: '6h ago',
-    read: false,
-    jobId: 105,
-    pipelineId: 'pipe_105',
-    actionLabel: 'Draft Follow-Up',
-    targetPath: '/pipeline/pipe_105',
-  },
-  {
-    id: 'notif_3',
-    category: 'document',
-    title: 'ATS PDF Compiled: TechStart MENA — Senior AI Systems Engineer',
-    subtitle: 'Verified 1-page LaTeX compilation (91% page budget, zero overflow).',
-    timestamp: 'Yesterday',
-    read: true,
-    jobId: 104,
-    actionLabel: 'Open Studio',
-    targetPath: '/studio?job_id=104',
-  },
-];
-
 export interface SignInResult {
   ok: boolean;
   requires2fa?: boolean;
@@ -414,6 +290,13 @@ interface WorkspaceContextValue {
 
   // Profile & Active Persona
   currentProfile: FullProfileResponse | null;
+  hasProfile: boolean;
+  profilePromptState: ProfilePromptState | null;
+  closeProfilePrompt: () => void;
+  requireProfile: (
+    actionLabel: string,
+    opts?: { description?: string; pendingIntent?: PendingIntent }
+  ) => boolean;
   activePersonaId: string;
   setActivePersonaId: (id: string) => void;
   activeRegionalPhone: '+20' | '+966' | '+971';
@@ -442,6 +325,7 @@ interface WorkspaceContextValue {
   // Jobs, Radar & Interest
   radarJobs: JobItem[];
   setRadarJobs: React.Dispatch<React.SetStateAction<JobItem[]>>;
+  radarSearchQuota: RadarSearchQuotaState;
   hiddenJobIds: Set<number>;
   hideJob: (jobId: number) => void;
   unhideJob: (jobId: number) => void;
@@ -454,8 +338,8 @@ interface WorkspaceContextValue {
   // Tailored CVs, Cover Letters & Continuous Studio Coach
   tailoredDocs: CvFitSummary[];
   activeStudioDoc: CvFitDetail | null;
-  activeStudioJob: JobItem;
-  setActiveStudioJob: (job: JobItem) => void;
+  activeStudioJob: JobItem | null;
+  setActiveStudioJob: (job: JobItem | null) => void;
   openJobInStudio: (job: JobItem, opts?: { skipCreditCheck?: boolean }) => Promise<void>;
   openJobInCoverLetters: (job: JobItem, opts?: { mode?: 'pitch' | 'letter' | 'followup' }) => void;
   openDocInStudio: (docId: string) => Promise<void>;
@@ -559,11 +443,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [emailVerified, setEmailVerified] = useState<boolean>(true);
   const [hasPassword, setHasPassword] = useState<boolean>(true);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(false);
-  const [connectedSso, setConnectedSso] = useState({ google: true, linkedin: true });
-  const [sessions, setSessions] = useState<ActiveSessionDevice[]>([
-    { id: 'sess_1', device: 'Windows Desktop · Chrome', location: 'Cairo, Egypt', lastActive: 'Active now', current: true },
-    { id: 'sess_2', device: 'MacBook Pro · Safari', location: 'Riyadh, KSA', lastActive: '3 days ago', current: false },
-  ]);
+  const [connectedSso, setConnectedSso] = useState({ google: false, linkedin: false });
+  const [sessions, setSessions] = useState<ActiveSessionDevice[]>([]);
 
   const [pendingIntent, setPendingIntent] = useState<PendingIntent | null>(() => {
     try {
@@ -587,37 +468,48 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [pendingIntent]);
 
   // Profile
-  const [currentProfile, setCurrentProfile] = useState<FullProfileResponse | null>({
-    id: 1,
-    profile: SAMPLE_PROFILE,
-  });
-  const [activePersonaId, setActivePersonaId] = useState<string>('data_scientist_track');
+  const [currentProfile, setCurrentProfile] = useState<FullProfileResponse | null>(null);
+  const hasProfile = Boolean(currentProfile && !isProfileEmpty(currentProfile));
+  const [profilePromptState, setProfilePromptState] = useState<ProfilePromptState | null>(null);
+  const [activePersonaId, setActivePersonaId] = useState<string>('');
   const [activeRegionalPhone, setActiveRegionalPhone] = useState<'+20' | '+966' | '+971'>('+20');
 
   // Credits Wallet
   const [creditBalance, setCreditBalance] = useState<number>(() => {
+    if (!getAccessToken()) return 0;
     const raw = localStorage.getItem('tailored_credits_v2');
-    return raw ? parseInt(raw, 10) : 14;
+    return raw ? parseInt(raw, 10) : 0;
   });
   const [creditCurrency, setCreditCurrency] = useState<CreditCurrency>('EGP');
   const [lowBalanceThreshold, setLowBalanceThreshold] = useState<number>(2);
-  const [unlockedJobKeys, setUnlockedJobKeys] = useState<Set<string>>(() => new Set(['cv_101', 'cl_101']));
-  const [creditLedger, setCreditLedger] = useState<CreditLedgerEntry[]>([
-    { id: 'led_1', date: 'Nov 20', action: 'Tailored CV (v1–v3)', jobTarget: 'Swvl — Lead Data Scientist', delta: -1, balanceAfter: 14, docId: 'doc_101' },
-    { id: 'led_2', date: 'Nov 19', action: 'Cover Letter Draft', jobTarget: 'Swvl — Lead Data Scientist', delta: -1, balanceAfter: 15 },
-    { id: 'led_3', date: 'Nov 15', action: 'Hunter Pack (Paymob #841)', jobTarget: '179 EGP Top-up', delta: 25, balanceAfter: 25 },
-    { id: 'led_4', date: 'Nov 10', action: 'Free Starter Allocation', jobTarget: 'Onboarding Welcome', delta: 2, balanceAfter: 2 },
-  ]);
+  const [unlockedJobKeys, setUnlockedJobKeys] = useState<Set<string>>(() => new Set());
+  const [creditLedger, setCreditLedger] = useState<CreditLedgerEntry[]>([]);
 
   // Jobs & Interest
-  const [radarJobs, setRadarJobs] = useState<JobItem[]>(DEFAULT_SAMPLE_JOBS);
+  const [radarJobs, setRadarJobs] = useState<JobItem[]>([]);
+  const [noProfileQuota, setNoProfileQuota] = useState(() => getNoProfileSearchQuota());
+  const radarSearchQuota: RadarSearchQuotaState = hasProfile
+    ? {
+        used: 0,
+        limit: NO_PROFILE_DAILY_SEARCH_LIMIT,
+        remaining: NO_PROFILE_DAILY_SEARCH_LIMIT,
+        exhausted: false,
+        unlimited: true,
+      }
+    : {
+        used: noProfileQuota.used,
+        limit: noProfileQuota.limit,
+        remaining: noProfileQuota.remaining,
+        exhausted: noProfileQuota.exhausted,
+        unlimited: false,
+      };
   const [hiddenJobIds, setHiddenJobIds] = useState<Set<number>>(new Set());
-  const [interestList, setInterestList] = useState<JobItem[]>(DEFAULT_SAMPLE_JOBS.slice(0, 4));
+  const [interestList, setInterestList] = useState<JobItem[]>([]);
 
   // Docs & Studio
   const [tailoredDocs, setTailoredDocs] = useState<CvFitSummary[]>([]);
   const [activeStudioDoc, setActiveStudioDoc] = useState<CvFitDetail | null>(null);
-  const [activeStudioJob, setActiveStudioJob] = useState<JobItem>(DEFAULT_SAMPLE_JOBS[0]);
+  const [activeStudioJob, setActiveStudioJob] = useState<JobItem | null>(null);
   const [coverLetterEntryMode, setCoverLetterEntryMode] = useState<'pitch' | 'letter' | 'followup'>('pitch');
   const [coachThreads, setCoachThreads] = useState<Record<string, AiChatMessage[]>>(() => {
     try {
@@ -630,96 +522,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [coachPageBridge, setCoachPageBridge] = useState<CoachPageBridge | null>(null);
   const [selectedCvByJob, setSelectedCvByJob] = useState<Record<number, string>>({});
-  const [coverLetters, setCoverLetters] = useState<CoverLetterItem[]>(() => [
-    {
-      doc_id: 'cl_101',
-      job_id: 101,
-      subject_line: 'Application: Lead Data Scientist — Ahmed El-Sayed',
-      body_markdown:
-        'Dear Swvl Talent Acquisition Team,\n\nHaving architected real-time route optimization services for high-volume mobility fleets, I am writing to express my strong interest in the Lead Data Scientist position at Swvl.\n\nIn my recent production deployments, I engineered PyTorch and FastAPI dynamic pricing endpoints across 1,400 daily routes, reducing route calculation latency by 42% while containerizing inference workloads on PostgreSQL and Docker.\n\nI would welcome the opportunity to discuss how this verified delivery experience translates to Swvl’s roadmap. My tailored 1-page ATS resume is attached for review.\n\nSincerely,\nAhmed El-Sayed · +20 100 482 9102',
-      company_name: 'Swvl',
-      job_title: 'Lead Data Scientist',
-      recipient_email: '',
-      source_label: 'Job Radar',
-      created_at: new Date().toISOString(),
-    },
-    {
-      doc_id: 'cl_104',
-      job_id: 104,
-      subject_line: 'Application: Senior AI Systems Engineer — Ahmed El-Sayed',
-      body_markdown:
-        'Dear Sara & TechStart MENA Team,\n\nBuilding low-latency Python and FastAPI orchestration APIs maps directly to TechStart MENA’s Senior AI Systems Engineer charter.\n\nMost recently at Swvl, I delivered production LLM/NLP workflows and deterministic evaluation harnesses running on Docker & PostgreSQL.\n\nMy tailored 1-page CV is attached for review—I’d welcome the chance to connect.\n\nBest,\nAhmed El-Sayed · +20 100 482 9102',
-      company_name: 'TechStart MENA',
-      job_title: 'Senior AI Systems Engineer',
-      recipient_email: 'sara.mansour@techstart-mena.io',
-      source_label: 'Direct Recruiter Post',
-      created_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-    },
-  ]);
+  const [coverLetters, setCoverLetters] = useState<CoverLetterItem[]>([]);
 
   // Pipeline
-  const [pipelineItems, setPipelineItems] = useState<PipelineItem[]>(() => {
-    const existing = PipelineStorage.getItems();
-    if (existing.length > 0) return existing;
-    const seed: PipelineItem[] = [
-      {
-        id: 'pipe_104',
-        job: DEFAULT_SAMPLE_JOBS[3],
-        status: 'in_process',
-        saved_at: new Date(Date.now() - 86400000 * 2).toISOString(),
-        recruiter_email: 'sara.mansour@techstart-mena.io',
-        tailored_cv_doc_id: 'doc_104',
-        cover_letter: {
-          doc_id: 'cl_104',
-          job_id: 104,
-          subject_line: 'Application: Senior AI Systems Engineer — Mostafa Ibrahim',
-          body_markdown: 'Dear Sara,\n\nSharing my tailored CV for the Senior AI Systems Engineer opening at TechStart MENA...',
-          company_name: 'TechStart MENA',
-          job_title: 'Senior AI Systems Engineer',
-          created_at: new Date().toISOString(),
-        },
-        notes: 'Matched Python, FastAPI, Docker; emphasize LLM evaluation harness.',
-      },
-      {
-        id: 'pipe_105',
-        job: DEFAULT_SAMPLE_JOBS[4],
-        status: 'applied',
-        saved_at: new Date(Date.now() - 86400000 * 9).toISOString(),
-        applied_at: new Date(Date.now() - 86400000 * 8).toISOString(),
-        recruiter_email: 'careers@instabug-demo.io',
-        tailored_cv_doc_id: 'doc_105',
-        notes: 'Applied 8 days ago — 7-day polite follow-up due today.',
-      },
-    ];
-    PipelineStorage.saveItems(seed);
-    return seed;
-  });
+  const [pipelineItems, setPipelineItems] = useState<PipelineItem[]>(() => PipelineStorage.getItems());
 
-  const [pipelineExtras, setPipelineExtras] = useState<Record<string, PipelineExtras>>(() => ({
-    pipe_104: {
-      recruiterName: 'Sara Mansour',
-      followUpDate: 'Nov 24, 2026',
-      rounds: [],
-    },
-    pipe_105: {
-      recruiterName: 'Instabug Talent Team',
-      followUpDate: 'Today (Due)',
-      frozenPdfName: 'Mostafa_Ibrahim_CV_Instabug_v1.pdf',
-      frozenAt: new Date(Date.now() - 86400000 * 8).toLocaleDateString(),
-      rounds: [
-        {
-          id: 'r1',
-          round: 'Prep Note · Potential Gap Check',
-          date: 'Nov 12',
-          interviewer: 'Platform Engineering',
-          notes: 'Prepare Kafka telemetry throughput metrics and PyTorch anomaly clustering walkthrough.',
-        },
-      ],
-    },
-  }));
+  const [pipelineExtras, setPipelineExtras] = useState<Record<string, PipelineExtras>>({});
 
   // Notifications
-  const [notifications, setNotifications] = useState<NotificationItem[]>(DEFAULT_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   // Ergonomics & Overlays
   const [dir, setDirState] = useState<'ltr' | 'rtl'>(() =>
@@ -769,6 +580,28 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  const closeProfilePrompt = useCallback(() => {
+    setProfilePromptState(null);
+  }, []);
+
+  const requireProfile = useCallback(
+    (
+      actionLabel: string,
+      opts?: { description?: string; pendingIntent?: PendingIntent }
+    ): boolean => {
+      if (hasProfile) return true;
+      if (opts?.pendingIntent) {
+        setPendingIntent(opts.pendingIntent);
+      }
+      setProfilePromptState({
+        actionLabel,
+        description: opts?.description,
+      });
+      return false;
+    },
+    [hasProfile]
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -875,23 +708,23 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const { profiles } = await ProfileAPI.listProfiles();
         if (profiles.length > 0) {
           const full = await ProfileAPI.getProfile(profiles[0].id);
-          if (full) {
+          if (full && !isProfileEmpty(full)) {
             setCurrentProfile(full);
             profileId = full.id;
             const primary =
               full.profile.career_personas.find((p) => p.is_primary) || full.profile.career_personas[0];
             if (primary) setActivePersonaId(primary.persona_id);
+          } else {
+            setCurrentProfile(null);
           }
         }
       }
       const { jobs } = await JobsAPI.listJobs();
       if (jobs.length > 0) {
         setRadarJobs(jobs);
-        setInterestList((prev) => (prev.length ? prev : jobs.slice(0, 4)));
-        setActiveStudioJob(jobs[0]);
       }
       if (hasToken) {
-        const [sec, sess, wallet, ledger, notifs, docsRes, lettersRes, syncedPipe] = await Promise.all([
+        const [sec, sess, wallet, ledger, notifs, docsRes, lettersRes, syncedPipe, interestRows] = await Promise.all([
           AuthAPI.getSecurityStatus().catch(() => null),
           AuthAPI.listSessions().catch(() => null),
           BillingAPI.getBalance().catch(() => null),
@@ -900,6 +733,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           CvFitAPI.listCvFits(profileId).catch(() => ({ docs: [] as CvFitSummary[] })),
           CoverLetterAPI.listCoverLetters().catch(() => ({ coverLetters: [] as CoverLetterItem[] })),
           PipelineStorage.syncWithServer(profileId).catch(() => null),
+          JobsAPI.listInterest().catch(() => [] as JobItem[]),
         ]);
         if (sec) {
           setUserEmail(sec.email);
@@ -945,7 +779,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         if (docsRes.docs.length > 0) {
           setTailoredDocs(docsRes.docs);
-          const keys = new Set<string>(['cv_101', 'cl_101']);
+          const keys = new Set<string>();
           docsRes.docs.forEach((d) => {
             if (d.job_id) keys.add(`cv_${d.job_id}`);
           });
@@ -962,11 +796,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (syncedPipe) {
           setPipelineItems(syncedPipe);
         }
+        if (interestRows.length > 0) {
+          setInterestList(interestRows);
+        }
         const priv = await AuthAPI.getPrivacy().catch(() => null);
         if (priv) TelemetrySDK.setConsent(priv.analytics_micro_signals);
       }
     } catch {
-      // Offline resilience already seeded cleanly
+      // Offline resilience
     }
   }, []);
 
@@ -1053,6 +890,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const signOut = () => {
     void AuthAPI.logout();
     setIsAuthenticated(false);
+    setUserEmail('');
+    setCurrentProfile(null);
+    setActivePersonaId('');
+    setCreditBalance(0);
+    setCreditLedger([]);
+    setUnlockedJobKeys(new Set());
+    setInterestList([]);
+    setTailoredDocs([]);
+    setActiveStudioDoc(null);
+    setActiveStudioJob(null);
+    setCoverLetters([]);
+    setNotifications([]);
+    setSessions([]);
     localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: false }));
     setIsIdentityDrawerOpen(false);
     navigateTo('/login');
@@ -1274,6 +1124,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Jobs & Interest
   const addToInterest = useCallback(
     (job: JobItem) => {
+      if (!requireProfile('save jobs to your shortlist', { pendingIntent: { type: 'save_interest', jobId: job.id } })) {
+        return;
+      }
       setInterestList((prev) => (prev.some((j) => j.id === job.id) ? prev : [job, ...prev]));
       void JobsAPI.saveInterestRemote(job.id, job.server_id);
       TelemetrySDK.track('ui.job.saved_interest', 'jobs.interest.save', {
@@ -1282,7 +1135,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isMicroSignal: true,
       });
     },
-    [activePersonaId]
+    [activePersonaId, requireProfile]
   );
 
   const removeFromInterest = useCallback(
@@ -1341,6 +1194,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const openJobInStudio = useCallback(
     async (job: JobItem, opts?: { skipCreditCheck?: boolean }) => {
+      if (!requireProfile('tailor a CV', { pendingIntent: { type: 'tailor_job', jobId: job.id } })) {
+        return;
+      }
       const execute = async () => {
         addToInterest(job);
         setActiveStudioJob(job);
@@ -1367,7 +1223,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               parsed_skills: job.parsed_skills || [],
               job_description_text: job.raw_description,
             },
-            currentProfile?.profile || SAMPLE_PROFILE
+            currentProfile?.profile || EMPTY_PROFILE
           );
           setActiveStudioDoc(res.data);
           setTailoredDocs((prev) => [
@@ -1409,7 +1265,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         onAuthorized: execute,
       });
     },
-    [addToInterest, navigateTo, tailoredDocs, currentProfile, activePersonaId, requestCreditAction, pushToast]
+    [addToInterest, navigateTo, tailoredDocs, currentProfile, activePersonaId, requestCreditAction, pushToast, requireProfile]
   );
 
   const ingestJobUrlOrText = useCallback(
@@ -1417,6 +1273,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const trimmed = raw.trim();
       if (!trimmed) return null;
       const isUrl = /^https?:\/\//i.test(trimmed);
+      if (
+        !requireProfile('import and score a job', {
+          pendingIntent: isUrl
+            ? { type: 'ingest_url', url: trimmed }
+            : { type: 'ingest_jd', jdText: trimmed },
+        })
+      ) {
+        return null;
+      }
       const { job } = isUrl
         ? await JobsAPI.ingestJobFromUrl({ url: trimmed, profile_id: currentProfile?.id, persona_id: activePersonaId })
         : await JobsAPI.extractJobFromDescription({ description: trimmed, profile_id: currentProfile?.id, persona_id: activePersonaId });
@@ -1429,23 +1294,62 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return job;
     },
-    [currentProfile?.id, activePersonaId, addToInterest, pushToast, openJobInStudio]
+    [currentProfile?.id, activePersonaId, addToInterest, pushToast, openJobInStudio, requireProfile]
   );
 
   const runLiveSweep = useCallback(
-    async (query?: string) => {
-      const { jobs } = await JobsAPI.triggerAutoSearch({
-        profile_id: currentProfile?.id || 1,
-        persona_id: activePersonaId,
-        query: query || undefined,
-      });
-      if (jobs.length > 0) {
-        setRadarJobs(jobs);
-        pushToast(`Radar sweep finished — ${jobs.length} ranked opportunities.`, { variant: 'success' });
+    async (query?: string): Promise<JobItem[]> => {
+      if (!hasProfile) {
+        const currentQuota = getNoProfileSearchQuota();
+        if (currentQuota.exhausted) {
+          setNoProfileQuota(currentQuota);
+          requireProfile('run more than 5 Job Radar searches per day', {
+            description:
+              'You have used all 5 daily searches available without a Master Profile. Create your profile for unlimited Job Radar searches and personalized 9-pillar matching.',
+          });
+          return [];
+        }
+        const consumed = consumeNoProfileSearchQuota();
+        setNoProfileQuota(consumed);
+        if (!consumed.allowed) {
+          requireProfile('run more than 5 Job Radar searches per day', {
+            description:
+              'You have used all 5 daily searches available without a Master Profile. Create your profile for unlimited Job Radar searches and personalized 9-pillar matching.',
+          });
+          return [];
+        }
       }
-      return jobs;
+
+      try {
+        const { jobs, quota } = await JobsAPI.triggerAutoSearch({
+          profile_id: currentProfile?.id,
+          persona_id: activePersonaId || undefined,
+          query: query || undefined,
+        });
+        if (!hasProfile && quota && !quota.unlimited) {
+          setNoProfileQuota(syncNoProfileSearchQuotaFromServer(quota.used, quota.limit ?? NO_PROFILE_DAILY_SEARCH_LIMIT));
+        }
+        if (jobs.length > 0) {
+          setRadarJobs(jobs);
+          pushToast(`Radar sweep finished — ${jobs.length} ranked opportunities.`, { variant: 'success' });
+        } else {
+          setRadarJobs([]);
+          pushToast('Radar search finished — no matching jobs found yet.', { variant: 'info' });
+        }
+        return jobs;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 429) {
+          setNoProfileQuota(syncNoProfileSearchQuotaFromServer(NO_PROFILE_DAILY_SEARCH_LIMIT, NO_PROFILE_DAILY_SEARCH_LIMIT));
+          requireProfile('run more than 5 Job Radar searches per day', {
+            description:
+              'You have used all 5 daily searches available without a Master Profile. Create your profile for unlimited Job Radar searches and personalized 9-pillar matching.',
+          });
+          return [];
+        }
+        throw err;
+      }
     },
-    [currentProfile?.id, activePersonaId, pushToast]
+    [currentProfile?.id, activePersonaId, pushToast, hasProfile, requireProfile]
   );
 
   const openDocInStudio = useCallback(
@@ -1544,11 +1448,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const openJobInCoverLetters = useCallback(
     (job: JobItem, opts?: { mode?: 'pitch' | 'letter' | 'followup' }) => {
+      if (
+        !requireProfile('draft a cover letter', {
+          pendingIntent: { type: 'open_feature', route: `/cover-letters?job_id=${job.id}` },
+        })
+      ) {
+        return;
+      }
       setActiveStudioJob(job);
       setCoverLetterEntryMode(opts?.mode || 'pitch');
       navigateTo(`/cover-letters?job_id=${job.id}`);
     },
-    [navigateTo]
+    [navigateTo, requireProfile]
   );
 
   const updateCoachThread = useCallback(
@@ -1604,6 +1515,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       overrideEmail?: string | null,
       opts?: { tailoredCvDocId?: string | null; coverLetter?: CoverLetterItem | null; silent?: boolean }
     ): PipelineItem | null => {
+      if (!requireProfile('track applications in Pipeline')) {
+        return null;
+      }
       const email = overrideEmail ?? job.recruiter_email ?? extractEmail(job.raw_description || '');
       const item = PipelineStorage.addOrUpdateJob(job, status, email, currentProfile?.id, {
         tailoredCvDocId: opts?.tailoredCvDocId,
@@ -1625,7 +1539,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       return item;
     },
-    [currentProfile, pushToast]
+    [currentProfile, pushToast, requireProfile]
   );
 
   const updatePipelineStage = useCallback(
@@ -1807,6 +1721,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setPendingIntent,
         fulfillPendingIntent,
         currentProfile,
+        hasProfile,
+        profilePromptState,
+        closeProfilePrompt,
+        requireProfile,
         activePersonaId,
         setActivePersonaId,
         activeRegionalPhone,
@@ -1825,6 +1743,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         purchaseCreditPack,
         radarJobs,
         setRadarJobs,
+        radarSearchQuota,
         hiddenJobIds,
         hideJob,
         unhideJob,

@@ -3,7 +3,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { AtelierFrenchCurveBackdrop, FitDial, MeasureRulerBar } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { computeNinePillarFit, evaluateAllPersonas } from '../utils/fitEngine';
 import { cleanCompanyName, cleanTargetJobTitle } from '../services/cvFitApi';
 import { hasDirectRecruiterEmail } from '../services/pipelineStorage';
@@ -28,17 +28,21 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
     openJobInStudio,
     openJobInCoverLetters,
     runLiveSweep,
+    radarSearchQuota,
     currentProfile,
+    hasProfile,
     setActivePersonaId,
     isJobUnlocked,
     navigateTo,
     pushToast,
   } = useWorkspace();
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const personas = profile.career_personas;
 
-  const urlTabParam = new URLSearchParams(currentSearch).get('tab');
+  const urlParams = new URLSearchParams(currentSearch);
+  const urlTabParam = urlParams.get('tab');
+  const urlQueryParam = urlParams.get('q') || '';
   const queueTab: 'all' | 'saved' | 'direct' =
     currentPath === '/interest'
       ? 'saved'
@@ -50,7 +54,7 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
     navigateTo(t === 'all' ? '/radar' : `/radar?tab=${t}`);
   };
 
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(urlQueryParam);
   const [captureInput, setCaptureInput] = useState('');
   const [personaFilter, setPersonaFilter] = useState<string>('best');
   const [personaMenuOpen, setPersonaMenuOpen] = useState(false);
@@ -59,7 +63,16 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
   const [minFitFilter, setMinFitFilter] = useState<number>(0);
   const [showHidden, setShowHidden] = useState<boolean>(false);
   const [sweeping, setSweeping] = useState(false);
-  const [selectedJobId, setSelectedJobId] = useState<number>(radarJobs[0]?.id || 101);
+  const [selectedJobId, setSelectedJobId] = useState<number>(radarJobs[0]?.id || 0);
+  const initialSearchRanRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (urlQueryParam && initialSearchRanRef.current !== urlQueryParam) {
+      initialSearchRanRef.current = urlQueryParam;
+      setSearch(urlQueryParam);
+      void runLiveSweep(urlQueryParam);
+    }
+  }, [urlQueryParam, runLiveSweep]);
 
   const headerRef = useRef<HTMLElement>(null);
 
@@ -150,7 +163,7 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
   const handleSweep = async () => {
     setSweeping(true);
     try {
-      await runLiveSweep(search || 'Data Scientist OR Machine Learning Egypt GCC');
+      await runLiveSweep(search || undefined);
     } finally {
       setSweeping(false);
     }
@@ -162,10 +175,12 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
       openInStudio: openStudio,
       onlySaveInterest: !openStudio,
     });
-    setCaptureInput('');
-    if (job && !openStudio) {
-      setSelectedJobId(job.id);
-      setQueueTab('saved');
+    if (job) {
+      setCaptureInput('');
+      if (!openStudio) {
+        setSelectedJobId(job.id);
+        setQueueTab('saved');
+      }
     }
   };
 
@@ -175,10 +190,7 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
     for (const item of Array.from(items)) {
       if (item.type.startsWith('image/')) {
         e.preventDefault();
-        setCaptureInput(
-          'Screenshot OCR Capture: Senior AI Systems Engineer at Careem · Dubai / Hybrid · hiring@careem.com · Python, FastAPI, Docker, LLMs, PyTorch'
-        );
-        pushToast('Screenshot converted via local OCR parser.', { variant: 'info' });
+        pushToast('Image pasted — paste the job text or URL to import.', { variant: 'info' });
         return;
       }
     }
@@ -230,9 +242,15 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
               id="radar-search-input"
               name="radarSearch"
               aria-label="Search roles, companies, skills"
-              placeholder="Filter roles or skills..."
+              placeholder="Search roles or skills (Enter)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSweep();
+                }
+              }}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -247,6 +265,27 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, position: 'relative' }}>
+          {!hasProfile && (
+            <button
+              type="button"
+              className="t-dash-kpi-pill"
+              onClick={() => navigateTo('/onboarding')}
+              title="Users without a Master Profile get 5 Job Radar searches per day. Create a profile for unlimited searches."
+              style={{
+                borderColor: radarSearchQuota.exhausted ? 'var(--alarm)' : undefined,
+                color: radarSearchQuota.exhausted ? 'var(--alarm)' : 'var(--chalk)',
+              }}
+            >
+              <span className="t-mono" style={{ fontWeight: 600 }}>
+                {radarSearchQuota.remaining}/{radarSearchQuota.limit}
+              </span>
+              <span>
+                {radarSearchQuota.exhausted
+                  ? 'left · Create profile for unlimited'
+                  : 'searches left today'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             className={`t-atelier-pair-btn ${personaMenuOpen ? 't-atelier-pair-btn--open' : ''}`}
@@ -473,15 +512,21 @@ export const RadarPage: React.FC<RadarPageProps> = ({ initialTab = 'all' }) => {
                         onClick={() => setSelectedJobId(job.id)}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 }}>
-                          <span className={`t-dash-fit-badge ${badgeTier}`}>
-                            {score >= 75 ? (
-                              <span className="t-signal-up" aria-hidden="true" />
-                            ) : score < 50 ? (
-                              <span className="t-signal-down" aria-hidden="true" />
+                          <span className={`t-dash-fit-badge ${hasProfile ? badgeTier : 't-dash-fit-badge--mid'}`}>
+                            {hasProfile ? (
+                              <>
+                                {score >= 75 ? (
+                                  <span className="t-signal-up" aria-hidden="true" />
+                                ) : score < 50 ? (
+                                  <span className="t-signal-down" aria-hidden="true" />
+                                ) : (
+                                  <span className="t-atelier-fit-dot" style={{ background: 'var(--amber)' }} />
+                                )}
+                                <span>{score}%</span>
+                              </>
                             ) : (
-                              <span className="t-atelier-fit-dot" style={{ background: 'var(--amber)' }} />
+                              <span>—</span>
                             )}
-                            <span>{score}%</span>
                           </span>
 
                           <div style={{ minWidth: 0, flex: 1 }}>

@@ -78,7 +78,12 @@ export const PipelineStorage = {
       const data = localStorage.getItem(STORAGE_KEY);
       if (!data) return [];
       const parsed = JSON.parse(data) as PipelineItem[];
-      return parsed.filter((it) => Boolean(it?.job));
+      return parsed.filter(
+        (it) =>
+          Boolean(it?.job) &&
+          !(it.id === 'pipe_104' && it.recruiter_email === 'sara.mansour@techstart-mena.io') &&
+          !(it.id === 'pipe_105' && it.recruiter_email === 'careers@instabug-demo.io')
+      );
     } catch {
       return [];
     }

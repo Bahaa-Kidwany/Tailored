@@ -27,7 +27,8 @@ export const BrandTopNav: React.FC = () => {
     dir,
   } = useWorkspace();
 
-  const fullName = currentProfile?.profile.personal_info.full_name || 'Mostafa Ibrahim';
+  const fullName =
+    currentProfile?.profile.personal_info.full_name || 'Guest';
   const initials = fullName
     .split(/\s+/)
     .filter(Boolean)

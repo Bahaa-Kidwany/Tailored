@@ -62,10 +62,24 @@ function hasSkillMatch(req: string, candidateSkillsLower: string[]): boolean {
 
 export function computeNinePillarFit(
   job: JobItem,
-  persona: CareerPersona,
+  persona: CareerPersona | undefined,
   profile: UserProfilePayload
 ): JobFitAnalysis {
-  const personaSkills = collectPersonaSkills(persona);
+  const personaSkills = persona ? collectPersonaSkills(persona) : [];
+  if (!persona || (!persona.target_title?.trim() && personaSkills.length === 0)) {
+    return {
+      overallScore: 0,
+      tier: 'low',
+      tierLabel: 'Profile needed',
+      personaId: '',
+      personaTitle: 'No profile yet',
+      whyMatched: 'Create a Master Profile to compute personalized 9-pillar fit.',
+      matchedSkills: [],
+      missingSkills: job.parsed_skills || [],
+      pillars: [],
+      tailoringOpportunities: [],
+    };
+  }
   const candidateLower = personaSkills.map((s) => s.toLowerCase());
   const required = job.parsed_skills?.length ? job.parsed_skills : ['Python', 'SQL'];
 

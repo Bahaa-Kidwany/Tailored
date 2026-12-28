@@ -18,7 +18,7 @@ import {
 import { getAccessToken } from '../../services/apiClient';
 import { buildWorkspaceCoachReply } from '../../utils/workspaceCoachEngine';
 import { recordUserPromptMemories } from '../../utils/userMemoryStore';
-import { SAMPLE_PROFILE } from '../../services/profileApi';
+import { EMPTY_PROFILE } from '../../services/profileApi';
 
 const THREAD_STORAGE_KEY = 'tailored_active_coach_thread_id_v1';
 const THREAD_KEY = 'workspace_global';
@@ -77,6 +77,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     openJobInCoverLetters,
     openDocInStudio,
     runLiveSweep,
+    requireProfile,
     pushToast,
     dir,
   } = useWorkspace();
@@ -98,7 +99,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
   const [swapSide, setSwapSide] = useState(false);
 
   const messages = coachThreads[THREAD_KEY] || SEED_MESSAGES;
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
 
   const setPersistedThreadId = useCallback((id: string | null) => {
     activeThreadIdRef.current = id;
@@ -217,16 +218,22 @@ export const WorkspaceAgentDrawer: React.FC = () => {
 
     if (card.actionType === 'pipeline_stage') {
       const targetJob = findJobByPayload(payload);
-      const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
-      addToPipeline(targetJob, nextStatus, targetJob.recruiter_email || null, { silent: true });
-      pushToast(`Pipeline updated: ${targetJob.company_name} marked ${nextStatus}.`, { variant: 'success' });
+      if (targetJob) {
+        const nextStatus = (payload.status as 'applied' | 'interview' | 'saved') || 'applied';
+        addToPipeline(targetJob, nextStatus, targetJob.recruiter_email || null, { silent: true });
+        pushToast(`Pipeline updated: ${targetJob.company_name} marked ${nextStatus}.`, { variant: 'success' });
+      }
     } else if (card.actionType === 'save_interest') {
       const targetJob = findJobByPayload(payload);
-      addToInterest(targetJob);
-      pushToast(`Saved ${targetJob.company_name} to Interest List.`, { variant: 'success' });
+      if (targetJob) {
+        addToInterest(targetJob);
+        pushToast(`Saved ${targetJob.company_name} to Interest List.`, { variant: 'success' });
+      }
     } else if (card.actionType === 'hide_job') {
       const targetJob = findJobByPayload(payload);
-      hideJob(targetJob.id);
+      if (targetJob) {
+        hideJob(targetJob.id);
+      }
     } else if (card.actionType === 'switch_persona' && payload.persona_id) {
       void setPrimaryPersona(String(payload.persona_id));
     } else if (card.actionType === 'trigger_radar_sweep') {
@@ -330,6 +337,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
   };
 
   const handleSend = async (prompt: string, selectedMode: string) => {
+    if (!requireProfile('chat with the Tailored AI Coach')) return;
     const userMsg: AiChatMessage = { id: `wsu_${Date.now()}`, role: 'user', text: prompt };
     setThreadMsgs((prev) => [...prev, userMsg]);
     setIsStreaming(true);
@@ -422,16 +430,18 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     }
 
     // Offline / local fallback
-    const localReply = buildWorkspaceCoachReply({
-      prompt,
-      surface: coachPageBridge?.surface === 'cover_letter' ? 'cover-letter' : 'cv',
-      activeJob: activeStudioJob,
-      profile,
-      tailoredDocs,
-      coverLetters,
-      radarJobs,
-      pipelineItems,
-    });
+    const localReply = activeStudioJob
+      ? buildWorkspaceCoachReply({
+          prompt,
+          surface: coachPageBridge?.surface === 'cover_letter' ? 'cover-letter' : 'cv',
+          activeJob: activeStudioJob,
+          profile,
+          tailoredDocs,
+          coverLetters,
+          radarJobs,
+          pipelineItems,
+        })
+      : null;
     const navLow = prompt.toLowerCase();
     const fallbackNav: AiNavigationCard | undefined =
       navLow.includes('pipeline') && (navLow.includes('open') || navLow.includes('take me'))
@@ -478,7 +488,7 @@ export const WorkspaceAgentDrawer: React.FC = () => {
     }
     if (res.kind === 'letter') {
       const target = radarJobs.find((j) => String(j.id) === res.payloadId) || activeStudioJob;
-      openJobInCoverLetters(target, { mode: 'pitch' });
+      if (target) openJobInCoverLetters(target, { mode: 'pitch' });
     }
   };
 
@@ -488,7 +498,9 @@ export const WorkspaceAgentDrawer: React.FC = () => {
         pipelineItems.find((p) => String(p.job.id) === aud.payloadId)?.job ||
         radarJobs.find((j) => String(j.id) === aud.payloadId) ||
         activeStudioJob;
-      openJobInCoverLetters(target, { mode: aud.actionType === 'open_followup' ? 'followup' : 'pitch' });
+      if (target) {
+        openJobInCoverLetters(target, { mode: aud.actionType === 'open_followup' ? 'followup' : 'pitch' });
+      }
     }
   };
 

@@ -3,7 +3,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { AtelierFrenchCurveBackdrop, EmptyState, FitDial, MeasureRulerBar } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { evaluateAllPersonas, computeNinePillarFit } from '../utils/fitEngine';
 import { cleanCompanyName, cleanTargetJobTitle } from '../services/cvFitApi';
 import { hasDirectRecruiterEmail } from '../services/pipelineStorage';
@@ -22,6 +22,7 @@ export const JobDetailPage: React.FC = () => {
     hideJob,
     navigateTo,
     isJobUnlocked,
+    requireProfile,
     pushToast,
   } = useWorkspace();
 
@@ -30,7 +31,7 @@ export const JobDetailPage: React.FC = () => {
   const allKnownJobs = [...radarJobs, ...interestList];
   const job = allKnownJobs.find((j) => j.id === jobId) || radarJobs[0];
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const { all, best } = useMemo(() => evaluateAllPersonas(job, profile), [job, profile]);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>(best.personaId);
   const [playbookChecks, setPlaybookChecks] = useState<Record<string, boolean>>({});
@@ -61,11 +62,12 @@ export const JobDetailPage: React.FC = () => {
   const isDirectChannel = hasDirectRecruiterEmail(job);
 
   const askInlineFitAi = () => {
+    if (!requireProfile('run an AI fit check')) return;
     if (!aiQuestion.trim()) return;
     const missing = selectedEval.missingSkills.slice(0, 3).join(', ') || 'none detected';
     const matched = selectedEval.matchedSkills.slice(0, 4).join(', ');
     setAiAnswer(
-      `Grounded check against ${selectedEval.personaTitle}: You directly match ${matched}. The gap (${missing}) can be bridged truthfully in CV Studio by emphasizing production architecture and deployment rigor from your Swvl/Noor work — no unverified skills needed. (0 threads used)`
+      `Grounded check against ${selectedEval.personaTitle}: You directly match ${matched}. The gap (${missing}) can be bridged truthfully in CV Studio by emphasizing your Master Profile experience — no unverified skills needed. (0 threads used)`
     );
     setAiQuestion('');
   };

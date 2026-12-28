@@ -31,6 +31,8 @@ export const AtelierSidebar: React.FC = () => {
   const {
     currentPath,
     navigateTo,
+    isAuthenticated,
+    hasProfile,
     currentProfile,
     activePersonaId,
     activeRegionalPhone,
@@ -103,7 +105,9 @@ export const AtelierSidebar: React.FC = () => {
   }, []);
 
   const profile = currentProfile?.profile;
-  const fullName = profile?.personal_info.full_name || 'Mostafa Ibrahim';
+  const fullName =
+    profile?.personal_info.full_name ||
+    (isAuthenticated ? userEmail.split('@')[0] || 'New User' : 'Guest');
   const activePersona =
     profile?.career_personas.find((p) => p.persona_id === activePersonaId) ||
     profile?.career_personas[0];
@@ -368,7 +372,7 @@ export const AtelierSidebar: React.FC = () => {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {activePersona?.target_title || 'Candidate'} ·{' '}
+                    {hasProfile ? activePersona?.target_title || 'Master Profile' : 'No profile yet'} ·{' '}
                     <span className="t-mono" style={{ color: 'var(--kraft)', fontSize: 10.5 }}>
                       {activeRegionalPhone}
                     </span>
@@ -446,18 +450,39 @@ export const AtelierSidebar: React.FC = () => {
 
               <div style={{ height: 1, background: 'rgba(26, 20, 18, 0.08)', margin: '4px 6px' }} />
 
+              {!hasProfile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="t-atelier-menu-row"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    navigateTo('/onboarding');
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <TailoredIcon name="profile" size={14} color="var(--thread)" />
+                    <span>Create Master Profile</span>
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 role="menuitem"
-                className="t-atelier-menu-row t-atelier-menu-row--danger"
+                className={`t-atelier-menu-row ${isAuthenticated ? 't-atelier-menu-row--danger' : ''}`}
                 onClick={() => {
                   setAccountMenuOpen(false);
-                  signOut();
+                  if (isAuthenticated) {
+                    signOut();
+                  } else {
+                    navigateTo('/login');
+                  }
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <TailoredIcon name="logout" size={14} color="var(--alarm)" />
-                  <span>Sign out</span>
+                  <TailoredIcon name="logout" size={14} color={isAuthenticated ? 'var(--alarm)' : 'var(--ink)'} />
+                  <span>{isAuthenticated ? 'Sign out' : 'Sign in'}</span>
                 </span>
               </button>
             </div>

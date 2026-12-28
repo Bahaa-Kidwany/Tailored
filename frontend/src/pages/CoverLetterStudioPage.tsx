@@ -13,7 +13,7 @@ import {
   type TypewriterPromptItem,
 } from '../components/common/TypewriterDropPlaceholder';
 import type { AiProposalItem } from '../components/common/CalmAiCoachSidecar';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { cleanCompanyName, cleanTargetJobTitle, CvFitAPI } from '../services/cvFitApi';
 import {
   CoverLetterAPI,
@@ -138,11 +138,12 @@ export const CoverLetterStudioPage: React.FC = () => {
     openDocInStudio,
     requestCreditAction,
     isJobUnlocked,
+    requireProfile,
     navigateTo,
     pushToast,
   } = useWorkspace();
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const activePersona =
     profile.career_personas.find((p) => p.persona_id === activePersonaId) ||
     profile.career_personas[0];
@@ -183,7 +184,7 @@ export const CoverLetterStudioPage: React.FC = () => {
 
   const allTargetOptions = useMemo(() => {
     const seen = new Set<number>();
-    return [activeStudioJob, ...interestList, ...radarJobs].filter((j) => {
+    return [...(activeStudioJob ? [activeStudioJob] : []), ...interestList, ...radarJobs].filter((j) => {
       if (seen.has(j.id)) return false;
       seen.add(j.id);
       return true;
@@ -209,14 +210,31 @@ export const CoverLetterStudioPage: React.FC = () => {
         fit_score: 88,
         is_high_match: true,
         source_type: 'custom_drop',
-        parsed_skills: ['Python', 'FastAPI', 'Docker', 'PostgreSQL'],
+        parsed_skills: [],
         responsibilities: [],
         location_type: 'Hybrid',
         created_at: activeLetter.created_at,
         recruiter_email: activeLetter.recipient_email || null,
       };
     }
-    return activeStudioJob;
+    return (
+      activeStudioJob || {
+        id: 0,
+        source_id: 'blank',
+        title: 'Target Role',
+        company_name: 'No Role Selected',
+        location: '',
+        url: '',
+        raw_description: '',
+        fit_score: 0,
+        is_high_match: false,
+        source_type: 'manual',
+        parsed_skills: [],
+        responsibilities: [],
+        location_type: 'Remote',
+        created_at: '',
+      }
+    );
   }, [activeLetter, allTargetOptions, pipelineItems, activeStudioJob]);
 
   const company = cleanCompanyName(activeLetter?.company_name || displayJob.company_name);
@@ -243,18 +261,18 @@ export const CoverLetterStudioPage: React.FC = () => {
     '';
 
   const defaultParagraphs = useMemo(() => {
+    const prevCompany = activePersona?.experience_highlights[0]?.company || 'my previous team';
     if (coverLetterEntryMode === 'followup') {
       return [
         `Hi ${company} Hiring Team,`,
         `Following up briefly on my ${role} application and attached tailored CV sent earlier this week. I'd welcome a short technical chat to share recent ${displayJob.parsed_skills.slice(0, 2).join(' & ') || 'production architecture'
-        } results from ${activePersona?.experience_highlights[0]?.company || 'Swvl'}.`,
+        } results from ${prevCompany}.`,
         `Best,\n${fullName} · ${phoneDisplay}`,
       ];
     }
     const fallbackBody =
-      `Dear ${company} Hiring Team,\n\nHaving architected production ML inference pipelines and backend APIs in ${displayJob.parsed_skills.slice(0, 3).join(', ') || 'Python, FastAPI, Docker'
-      }, I can contribute immediately to ${company}'s ${role} roadmap.\n\nMost recently at ${activePersona?.experience_highlights[0]?.company || 'Swvl'
-      }, I delivered end-to-end modeling and low-latency API orchestration with measurable throughput gains.\n\nMy tailored CV is attached for review—I'd welcome the chance to connect.\n\nBest,\n${fullName} · ${phoneDisplay}`;
+      `Dear ${company} Hiring Team,\n\nHaving architected production services in ${displayJob.parsed_skills.slice(0, 3).join(', ') || 'relevant technologies'
+      }, I can contribute immediately to ${company}'s ${role} roadmap.\n\nMost recently at ${prevCompany}, I delivered end-to-end systems with measurable reliability and throughput gains.\n\nMy tailored CV is attached for review—I'd welcome the chance to connect.\n\nBest,\n${fullName} · ${phoneDisplay}`;
     const raw = (activeLetter?.body_markdown || fallbackBody)
       .replace(/\r\n/g, '\n')
       .replace(/^(?:\s*Subject\s*:[^\n]*\n+)+/i, '')
@@ -609,6 +627,7 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleGenerateFromBrief = () => {
+    if (!requireProfile('generate a tailored cover letter')) return;
     const unlocked = isJobUnlocked(displayJob.id, 'cl');
     requestCreditAction({
       cost: unlocked ? 0 : 1,
@@ -881,10 +900,10 @@ export const CoverLetterStudioPage: React.FC = () => {
         target: parsed,
         fullName,
         phoneDisplay,
-        primaryCompany: activePersona?.experience_highlights[0]?.company || 'Swvl',
+        primaryCompany: activePersona?.experience_highlights[0]?.company || 'my previous team',
         primarySummary:
           activePersona?.summary_bio ||
-          'Data Scientist with 3+ years building predictive ML models and FastAPI systems.',
+          'Experienced engineer focused on reliable production delivery.',
         tone,
         entryMode: coverLetterEntryMode,
       });
@@ -943,6 +962,7 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleCreateBlankManualLetter = () => {
+    if (!requireProfile('create a cover letter draft')) return;
     const { doc, paragraphs: blankParagraphs } = buildBlankManualCoverLetterRecord({
       fullName,
       phoneDisplay,
@@ -967,11 +987,12 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleCreateFromQuickRole = (job: JobItem) => {
+    if (!requireProfile('draft a cover letter for this role')) return;
     const { doc: newDoc, paragraphs: bodyParagraphs } = buildQuickRoleCoverLetterRecord({
       job,
       fullName,
       phoneDisplay,
-      primaryCompany: activePersona?.experience_highlights[0]?.company || 'Swvl',
+      primaryCompany: activePersona?.experience_highlights[0]?.company || 'my previous team',
     });
     const manualRecipient = blankToEmail.trim() || newDoc.recipient_email || '';
     const finalDoc = manualRecipient ? { ...newDoc, recipient_email: manualRecipient } : newDoc;
@@ -1142,6 +1163,7 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleSendDirectEmail = async () => {
+    if (!requireProfile('send cover letter emails')) return;
     if (!toEmail.trim() || !toEmail.includes('@')) {
       setToWarnPulse(true);
       if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
@@ -1184,6 +1206,7 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleOpenGmailWebFallback = async () => {
+    if (!requireProfile('send cover letter outreach')) return;
     if (!toEmail.trim()) {
       setToWarnPulse(true);
       if (warnTimerRef.current) window.clearTimeout(warnTimerRef.current);
@@ -1214,6 +1237,7 @@ export const CoverLetterStudioPage: React.FC = () => {
   };
 
   const handleCopyAll = async () => {
+    if (!requireProfile('copy tailored outreach')) return;
     const bundle = `${toEmail.trim() ? `To: ${toEmail}\n` : ''}Subject: ${subjectLine}\n\n${paragraphs.join('\n\n')}`;
     await navigator.clipboard.writeText(bundle);
     pushToast('Copied outreach pitch to clipboard.', { variant: 'success' });

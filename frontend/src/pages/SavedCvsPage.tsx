@@ -3,7 +3,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { ResizableSplitPane } from '../components/common/ResizableSplitPane';
 import { EmptyState, FitDial } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { CvFitAPI, cleanCompanyName, cleanTargetJobTitle, type CvFitDetail } from '../services/cvFitApi';
 
 export const SavedCvsPage: React.FC = () => {
@@ -19,7 +19,7 @@ export const SavedCvsPage: React.FC = () => {
     pushToast,
   } = useWorkspace();
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'draft' | 'dispatched'>('all');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');

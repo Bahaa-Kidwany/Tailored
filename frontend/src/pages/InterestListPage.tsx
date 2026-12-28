@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { EmptyState, FitDial, MeasureRulerBar } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
-import { SAMPLE_PROFILE } from '../services/profileApi';
+import { EMPTY_PROFILE } from '../services/profileApi';
 import { evaluateAllPersonas } from '../utils/fitEngine';
 import { cleanCompanyName, cleanTargetJobTitle } from '../services/cvFitApi';
 import { isEligibleForPipeline } from '../services/pipelineStorage';
@@ -30,7 +30,7 @@ export const InterestListPage: React.FC = () => {
   const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
   const [peekId, setPeekId] = useState<number | null>(null);
 
-  const profile = currentProfile?.profile || SAMPLE_PROFILE;
+  const profile = currentProfile?.profile || EMPTY_PROFILE;
 
   const enriched = useMemo(() => {
     return interestList
@@ -63,10 +63,7 @@ export const InterestListPage: React.FC = () => {
     for (const item of Array.from(items)) {
       if (item.type.startsWith('image/')) {
         e.preventDefault();
-        setCaptureInput(
-          'Screenshot OCR Capture: Senior AI Systems Engineer at Careem · Dubai / Hybrid · hiring@careem.com · Python, FastAPI, Docker, LLMs, PyTorch'
-        );
-        pushToast('Screenshot converted via local OCR parser.', { variant: 'info' });
+        pushToast('Image pasted — paste the job URL or description text to import.', { variant: 'info' });
         return;
       }
     }

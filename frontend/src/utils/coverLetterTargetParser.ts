@@ -139,11 +139,7 @@ export function parseCoverLetterDropInput(params: {
           ? 'Pasted JD'
           : 'Custom Brief';
 
-  const workingText =
-    trimmed ||
-    (hasScreenshot
-      ? 'Senior AI Systems Engineer at Careem in Dubai · Hybrid · hiring@careem.com · Python, FastAPI, Docker, PyTorch, LLMs'
-      : 'AI & Data Systems Engineer');
+  const workingText = trimmed || 'Target Role';
 
   const recipientEmail = extractEmail(workingText) || '';
 
@@ -196,7 +192,7 @@ export function parseCoverLetterDropInput(params: {
     }
   }
   if (!company) {
-    company = hasScreenshot ? 'Careem' : 'Target Team';
+    company = 'Target Team';
   }
 
   // Role extraction

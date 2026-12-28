@@ -22,7 +22,7 @@ export const IdentityDrawer: React.FC = () => {
 
   const profile = currentProfile?.profile;
   const personas = profile?.career_personas || [];
-  const fullName = profile?.personal_info.full_name || 'Mostafa Ibrahim';
+  const fullName = profile?.personal_info.full_name || 'Guest';
 
   return (
     <div className="t-drawer-backdrop" onClick={() => setIsIdentityDrawerOpen(false)}>

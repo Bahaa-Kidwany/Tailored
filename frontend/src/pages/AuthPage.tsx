@@ -79,7 +79,7 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
         setErrorMsg('Password must be at least 6 characters.');
         return;
       }
-      void registerAccount(fullName.trim() || 'Mostafa Ibrahim', email.trim(), password);
+      void registerAccount(fullName.trim() || email.trim().split('@')[0], email.trim(), password);
     }
   };
 
@@ -260,7 +260,7 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                     className="t-auth-input"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Mostafa Ibrahim"
+                    placeholder="Your full name"
                     autoFocus
                   />
                 </div>
