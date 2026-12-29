@@ -16,6 +16,7 @@ import {
   ForgotPasswordPage,
   ResetPasswordPage,
   VerifyEmailPage,
+  OAuthCallbackPage,
 } from './pages/AuthRecoveryPages';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { CreditsGatePage } from './pages/CreditsGatePage';
@@ -30,6 +31,8 @@ import { MasterProfilePage } from './pages/MasterProfilePage';
 import { PlansAndCreditsPage } from './pages/PlansAndCreditsPage';
 import { AccountSettingsPage } from './pages/AccountSettingsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
+import { AdminDashboardPage } from './pages/AdminDashboardPage';
+import { EmptyState } from './brand/BrandElements';
 import {
   NotFoundPage,
   ServerErrorView,
@@ -53,11 +56,31 @@ const WORKSPACE_SHELL_PREFIXES = [
   '/plans',
   '/account',
   '/notifications',
+  '/admin',
+];
+
+const ROUTE_TO_SERVICE_KEY: { prefix: string; serviceKey: string; label: string }[] = [
+  { prefix: '/radar', serviceKey: 'job_radar', label: 'Job Radar' },
+  { prefix: '/jobs', serviceKey: 'job_radar', label: 'Job Radar' },
+  { prefix: '/interest', serviceKey: 'job_radar', label: 'Job Radar' },
+  { prefix: '/studio', serviceKey: 'cv_studio', label: 'CV Studio' },
+  { prefix: '/cvs', serviceKey: 'cv_studio', label: 'CV Studio' },
+  { prefix: '/cover-letters', serviceKey: 'cover_letters', label: 'Cover Letters' },
+  { prefix: '/pipeline', serviceKey: 'pipeline', label: 'Application Pipeline' },
+  { prefix: '/profile', serviceKey: 'master_profile', label: 'Master Profile' },
+  { prefix: '/plans', serviceKey: 'billing', label: 'Plans & Billing' },
 ];
 
 const AppRouter: React.FC = () => {
-  const { currentPath } = useWorkspace();
+  const { currentPath, userRole, blockedServices, navigateTo } = useWorkspace();
   const clean = currentPath.length > 1 ? currentPath.replace(/\/+$/, '') : currentPath;
+
+  const restrictedEntry =
+    userRole !== 'admin'
+      ? ROUTE_TO_SERVICE_KEY.find(
+          (r) => (clean === r.prefix || clean.startsWith(`${r.prefix}/`)) && blockedServices.includes(r.serviceKey)
+        )
+      : undefined;
 
   const showWorkspaceShell =
     WORKSPACE_SHELL_PREFIXES.some(
@@ -66,6 +89,19 @@ const AppRouter: React.FC = () => {
   const isDarkStudioRoute = showWorkspaceShell;
 
   const renderPage = () => {
+    if (restrictedEntry) {
+      return (
+        <div className="t-studio-shell t-cv-studio-v2" style={{ padding: 48 }}>
+          <EmptyState
+            icon="lock"
+            headline={`${restrictedEntry.label} is restricted`}
+            subtext="Access to this service has been disabled for your account by an administrator."
+            ctaLabel="Return to Dashboard"
+            onCta={() => navigateTo('/dashboard')}
+          />
+        </div>
+      );
+    }
     if (clean === '/') return <LandingPage />;
     if (clean === '/explore') return <RadarPage />;
     if (clean === '/login') return <AuthPage initialMode="signin" />;
@@ -73,6 +109,8 @@ const AppRouter: React.FC = () => {
     if (clean === '/forgot-password') return <ForgotPasswordPage />;
     if (clean === '/reset-password') return <ResetPasswordPage />;
     if (clean === '/verify-email') return <VerifyEmailPage />;
+    if (clean === '/auth/oauth/google/callback') return <OAuthCallbackPage provider="google" />;
+    if (clean === '/auth/oauth/linkedin/callback') return <OAuthCallbackPage provider="linkedin" />;
     if (clean === '/onboarding') return <OnboardingPage />;
     if (clean === '/trial') return <CreditsGatePage />;
 
@@ -88,6 +126,7 @@ const AppRouter: React.FC = () => {
     if (clean === '/plans') return <PlansAndCreditsPage />;
     if (clean === '/account') return <AccountSettingsPage />;
     if (clean === '/notifications') return <NotificationsPage />;
+    if (clean === '/admin') return <AdminDashboardPage />;
 
     if (clean === '/500') return <ServerErrorView />;
     if (clean === '/maintenance') return <MaintenancePage />;

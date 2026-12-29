@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from pydantic import BaseModel, Field
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlmodel import Session, SQLModel, select
 
 from tailored_kit import (
@@ -34,6 +34,7 @@ from tailored_kit import (
     ServiceSettings,
     audit_feature,
     create_service_app,
+    require_admin,
     require_internal_service,
     require_user,
 )
@@ -384,6 +385,13 @@ def _build_invoice_pdf(order: PaymentOrderDB) -> bytes:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     SQLModel.metadata.create_all(engine, tables=BILLING_TABLES)
+    try:
+        cols = [c["name"] for c in inspect(engine).get_columns("credit_wallets")]
+        if "plan_tier" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE credit_wallets ADD COLUMN plan_tier VARCHAR(32) NOT NULL DEFAULT 'free'"))
+    except Exception as exc:
+        logger.warning("plan_tier column check skipped (%s)", exc)
     _seed_packs()
 
     producer = RedpandaProducer(settings.redpanda_brokers)
@@ -515,6 +523,7 @@ async def get_balance(ctx: RequestContext = Depends(require_user)) -> Dict[str, 
         session.commit()
         return {
             "user_id": wallet.user_id,
+            "plan_tier": wallet.plan_tier,
             "available_credits": wallet.available_credits,
             "held_credits": wallet.held_credits,
             "low_balance_threshold": wallet.low_balance_threshold,
@@ -891,3 +900,127 @@ async def internal_release_hold(
     if not res:
         return {"hold_id": payload.hold_id, "status": "already_resolved"}
     return res
+
+
+# --- Admin Plan & Credits Management ---
+
+VALID_PLAN_TIERS = {"free", "starter", "hunter", "sprint", "enterprise"}
+
+
+class AdminUpdatePlanRequest(BaseModel):
+    plan_tier: Optional[str] = None
+    credit_delta: Optional[int] = None
+    set_credits: Optional[int] = Field(default=None, ge=0)
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
+@app.get("/api/v1/admin/billing/wallets")
+async def admin_list_wallets(
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        wallets = session.exec(select(CreditWalletDB)).all()
+        by_plan: Dict[str, int] = {tier: 0 for tier in sorted(VALID_PLAN_TIERS)}
+        items: List[Dict[str, Any]] = []
+        for w in wallets:
+            tier = w.plan_tier if w.plan_tier in VALID_PLAN_TIERS else "free"
+            by_plan[tier] = by_plan.get(tier, 0) + 1
+            items.append(
+                {
+                    "user_id": w.user_id,
+                    "plan_tier": tier,
+                    "available_credits": w.available_credits,
+                    "held_credits": w.held_credits,
+                    "updated_at": w.updated_at.isoformat(),
+                }
+            )
+        return {"wallets": items, "summary_by_plan": by_plan}
+
+
+@app.get("/api/v1/admin/billing/users/{user_id}")
+async def admin_get_user_billing(
+    user_id: str,
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        wallet = _get_or_create_wallet(session, user_id)
+        rows = session.exec(
+            select(CreditLedgerEntryDB)
+            .where(CreditLedgerEntryDB.user_id == user_id)
+            .order_by(CreditLedgerEntryDB.created_at.desc())
+            .limit(20)
+        ).all()
+        session.commit()
+        return {
+            "user_id": wallet.user_id,
+            "plan_tier": wallet.plan_tier,
+            "available_credits": wallet.available_credits,
+            "held_credits": wallet.held_credits,
+            "ledger": [
+                {
+                    "id": r.id,
+                    "entry_type": r.entry_type,
+                    "delta": r.delta,
+                    "balance_after": r.balance_after,
+                    "job_target": r.job_target_label,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r in rows
+            ],
+        }
+
+
+@app.put("/api/v1/admin/billing/users/{user_id}/plan")
+@audit_feature(feature_key="admin.billing.update_plan", resource_type="credit_wallet", action="update_plan")
+async def admin_update_user_plan(
+    user_id: str,
+    payload: AdminUpdatePlanRequest,
+    request: Request,
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(engine) as session:
+        wallet = _get_or_create_wallet(session, user_id, for_update=True)
+        if payload.plan_tier is not None:
+            tier = payload.plan_tier.lower().strip()
+            if tier not in VALID_PLAN_TIERS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid plan_tier '{payload.plan_tier}'. Must be one of {sorted(VALID_PLAN_TIERS)}.",
+                )
+            wallet.plan_tier = tier
+
+        delta = 0
+        if payload.set_credits is not None:
+            delta = payload.set_credits - wallet.available_credits
+            wallet.available_credits = payload.set_credits
+        elif payload.credit_delta is not None and payload.credit_delta != 0:
+            next_bal = wallet.available_credits + payload.credit_delta
+            if next_bal < 0:
+                raise HTTPException(status_code=400, detail="Resulting credit balance cannot be negative.")
+            delta = payload.credit_delta
+            wallet.available_credits = next_bal
+
+        wallet.version += 1
+        wallet.updated_at = utc_now()
+        session.add(wallet)
+
+        if delta != 0 or payload.plan_tier is not None:
+            session.add(
+                CreditLedgerEntryDB(
+                    user_id=user_id,
+                    entry_type="admin_adjustment",
+                    delta=delta,
+                    balance_after=wallet.available_credits,
+                    job_target_label=payload.reason or f"Admin plan update ({wallet.plan_tier})",
+                    idempotency_key=f"admin_{uuid4().hex}",
+                )
+            )
+        session.commit()
+        session.refresh(wallet)
+        return {
+            "user_id": wallet.user_id,
+            "plan_tier": wallet.plan_tier,
+            "available_credits": wallet.available_credits,
+            "held_credits": wallet.held_credits,
+            "updated_at": wallet.updated_at.isoformat(),
+        }

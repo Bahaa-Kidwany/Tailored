@@ -128,6 +128,18 @@ class FeatureFlagOverrideDB(SQLModel, table=True):
     enabled: bool = Field(default=True)
 
 
+class UserServiceBlockDB(SQLModel, table=True):
+    __tablename__ = "user_service_blocks"
+
+    user_id: str = Field(foreign_key="users.id", primary_key=True, max_length=64)
+    blocked_services_json: str = Field(
+        default="[]",
+        sa_column=Column(Text().with_variant(JSONB(), "postgresql"), nullable=False),
+    )
+    updated_by: Optional[str] = Field(default=None, max_length=64)
+    updated_at: datetime = Field(default_factory=utc_now)
+
+
 # Isolated Privacy Vault Database Table (bound to privacy_vault_db engine only)
 class IdentityPseudonymDB(SQLModel, table=True):
     __tablename__ = "identity_pseudonyms"

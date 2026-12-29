@@ -65,7 +65,7 @@ export const ForgotPasswordPage: React.FC = () => {
                   className="t-input"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="mostafa@example.com"
+                  placeholder="you@example.com"
                   autoFocus
                   required
                 />
@@ -346,6 +346,89 @@ export const VerifyEmailPage: React.FC = () => {
               {cooldown > 0 ? `Resend (${cooldown}s)` : 'Resend Code'}
             </button>
           </div>
+        </div>
+      </main>
+    </div>
+  );
+};
+
+export const OAuthCallbackPage: React.FC<{ provider: 'google' | 'linkedin' }> = ({ provider }) => {
+  const { navigateTo, currentSearch, completeOAuthLogin, dir } = useWorkspace();
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const startedRef = useRef(false);
+  const label = provider === 'google' ? 'Google' : 'LinkedIn';
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+
+    const params = new URLSearchParams(currentSearch || window.location.search);
+    const err = params.get('error');
+    const errDesc = params.get('error_description');
+    if (err) {
+      setErrorMsg(errDesc || `${label} sign-in was cancelled or denied.`);
+      return;
+    }
+
+    const code = params.get('code');
+    const state = params.get('state');
+    if (!code || !state) {
+      setErrorMsg(`Missing ${label} authorization parameters. Please try signing in again.`);
+      return;
+    }
+
+    void completeOAuthLogin(provider, code, state).then((res) => {
+      if (!res.ok) {
+        setErrorMsg(res.error || `${label} sign-in failed. Please try again.`);
+      }
+    });
+  }, [completeOAuthLogin, currentSearch, label, provider]);
+
+  return (
+    <div className="t-auth-shell t-cv-studio-v2">
+      <header className="t-studio-bar">
+        <button
+          type="button"
+          onClick={() => navigateTo('/')}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, display: 'flex' }}
+          aria-label="Tailored Landing Page"
+        >
+          <BrandLockup variant="horizontal" mode="knock" size={24} color="var(--chalk)" dir={dir} />
+        </button>
+        <button type="button" onClick={() => navigateTo('/login')} className="t-atelier-topbar-ghost">
+          <TailoredIcon name="back" size={14} color="currentColor" />
+          <span>Back to Sign In</span>
+        </button>
+      </header>
+
+      <main className="t-auth-center">
+        <div className="t-auth-card" style={{ textAlign: 'center' }}>
+          <AtelierFrenchCurveBackdrop />
+          {errorMsg ? (
+            <>
+              <div className="t-atelier-kicker" style={{ marginBottom: 8 }}>{label} Sign-In</div>
+              <h1 style={{ fontSize: 22, fontWeight: 700, margin: '0 0 8px' }}>Unable to complete sign-in</h1>
+              <p className="t-muted" style={{ fontSize: 13.5, marginBottom: 18 }}>
+                {errorMsg}
+              </p>
+              <button
+                type="button"
+                className="t-atelier-btn-primary"
+                style={{ width: '100%' }}
+                onClick={() => navigateTo('/login')}
+              >
+                Return to Sign In
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="t-atelier-kicker" style={{ marginBottom: 8 }}>{label} Sign-In</div>
+              <h1 style={{ fontSize: 22, fontWeight: 700, margin: '0 0 8px' }}>Completing sign-in…</h1>
+              <p className="t-muted" style={{ fontSize: 13.5, margin: 0 }}>
+                Verifying your {label} session and loading your workspace.
+              </p>
+            </>
+          )}
         </div>
       </main>
     </div>

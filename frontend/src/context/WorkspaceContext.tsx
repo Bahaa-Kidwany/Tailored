@@ -224,6 +224,8 @@ const KNOWN_EXACT_ROUTES = new Set([
   '/forgot-password',
   '/reset-password',
   '/verify-email',
+  '/auth/oauth/google/callback',
+  '/auth/oauth/linkedin/callback',
   '/onboarding',
   '/trial',
   '/dashboard',
@@ -237,6 +239,7 @@ const KNOWN_EXACT_ROUTES = new Set([
   '/plans',
   '/account',
   '/notifications',
+  '/admin',
   '/maintenance',
   '/offline',
   '/privacy',
@@ -269,12 +272,17 @@ interface WorkspaceContextValue {
   // Auth & Security
   isAuthenticated: boolean;
   userEmail: string;
+  userFullName: string;
+  userRole: 'user' | 'admin';
+  planTier: string;
+  blockedServices: string[];
   emailVerified: boolean;
   hasPassword: boolean;
   twoFactorEnabled: boolean;
   connectedSso: { google: boolean; linkedin: boolean };
   sessions: ActiveSessionDevice[];
   signIn: (email: string, password?: string, totpCode?: string) => Promise<SignInResult>;
+  completeOAuthLogin: (provider: 'google' | 'linkedin', code: string, state: string) => Promise<SignInResult>;
   registerAccount: (fullName: string, email: string, password?: string) => Promise<void> | void;
   signOut: () => void;
   verifyOtpCode: (code: string) => boolean;
@@ -422,6 +430,27 @@ interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+const USER_SCOPED_STORAGE_KEYS = [
+  'tailored_cv_fits_fallback_v1',
+  'tailored_profiles_fallback_v1',
+  'tailored_application_pipeline_v1',
+  'tailored_pipeline_migrated_to_db_v1',
+  'tailored_coach_threads_v1',
+  'tailored_credits_v2',
+  'tailored_user_memories_v1',
+  'tailored_job_uuid_map_v1',
+];
+
+function clearUserLocalCaches(): void {
+  try {
+    for (const key of USER_SCOPED_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage quota/security errors
+  }
+}
+
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [locationState, setLocationState] = useState<{ pathname: string; search: string }>(() => ({
     pathname: window.location.pathname || '/',
@@ -440,6 +469,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   });
   const [userEmail, setUserEmail] = useState<string>('');
+  const [userFullName, setUserFullName] = useState<string>('');
+  const [userRole, setUserRole] = useState<'user' | 'admin'>('user');
+  const [planTier, setPlanTier] = useState<string>('free');
+  const [blockedServices, setBlockedServices] = useState<string[]>([]);
   const [emailVerified, setEmailVerified] = useState<boolean>(true);
   const [hasPassword, setHasPassword] = useState<boolean>(true);
   const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(false);
@@ -700,6 +733,26 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [locationState.pathname, activePersonaId]);
 
+  const resetUserWorkspaceState = useCallback(() => {
+    clearUserLocalCaches();
+    setCurrentProfile(null);
+    setActivePersonaId('');
+    setCreditBalance(0);
+    setPlanTier('free');
+    setCreditLedger([]);
+    setUnlockedJobKeys(new Set());
+    setInterestList([]);
+    setTailoredDocs([]);
+    setActiveStudioDoc(null);
+    setActiveStudioJob(null);
+    setCoverLetters([]);
+    setPipelineItems([]);
+    setPipelineExtras({});
+    setNotifications([]);
+    setSessions([]);
+    setCoachThreads({});
+  }, []);
+
   const hydrateWorkspace = useCallback(async () => {
     try {
       const hasToken = Boolean(getAccessToken());
@@ -717,12 +770,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           } else {
             setCurrentProfile(null);
           }
+        } else {
+          setCurrentProfile(null);
         }
       }
       const { jobs } = await JobsAPI.listJobs();
-      if (jobs.length > 0) {
-        setRadarJobs(jobs);
-      }
+      setRadarJobs(jobs);
       if (hasToken) {
         const [sec, sess, wallet, ledger, notifs, docsRes, lettersRes, syncedPipe, interestRows] = await Promise.all([
           AuthAPI.getSecurityStatus().catch(() => null),
@@ -737,6 +790,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ]);
         if (sec) {
           setUserEmail(sec.email);
+          setUserFullName(sec.full_name || sec.email.split('@')[0] || '');
+          setUserRole(sec.role === 'admin' ? 'admin' : 'user');
+          setBlockedServices(Array.isArray(sec.blocked_services) ? sec.blocked_services : []);
           setEmailVerified(sec.email_verified);
           setHasPassword(sec.has_password);
           setTwoFactorEnabled(sec.two_factor_enabled);
@@ -745,7 +801,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             linkedin: sec.connected_providers.includes('linkedin'),
           });
         }
-        if (sess && sess.length > 0) {
+        if (sess) {
           setSessions(
             sess.map((s) => ({
               id: s.id,
@@ -759,8 +815,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (wallet) {
           setCreditBalance(wallet.available_credits);
           setLowBalanceThreshold(wallet.low_balance_threshold);
+          if (wallet.plan_tier) setPlanTier(wallet.plan_tier);
         }
-        if (ledger && ledger.length > 0) {
+        if (ledger) {
           setCreditLedger(
             ledger.map((l) => ({
               id: l.id,
@@ -774,31 +831,26 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }))
           );
         }
-        if (notifs && notifs.length > 0) {
+        if (notifs) {
           setNotifications(notifs);
         }
+        setTailoredDocs(docsRes.docs);
+        const keys = new Set<string>();
+        docsRes.docs.forEach((d) => {
+          if (d.job_id) keys.add(`cv_${d.job_id}`);
+        });
+        setUnlockedJobKeys(keys);
         if (docsRes.docs.length > 0) {
-          setTailoredDocs(docsRes.docs);
-          const keys = new Set<string>();
-          docsRes.docs.forEach((d) => {
-            if (d.job_id) keys.add(`cv_${d.job_id}`);
-          });
-          setUnlockedJobKeys(keys);
           const first = await CvFitAPI.getCvFit(docsRes.docs[0].doc_id);
-          if (first) setActiveStudioDoc(first);
+          setActiveStudioDoc(first);
+        } else {
+          setActiveStudioDoc(null);
         }
-        if (lettersRes.coverLetters.length > 0) {
-          setCoverLetters((prev) => {
-            const seen = new Set(lettersRes.coverLetters.map((l) => l.doc_id));
-            return [...lettersRes.coverLetters, ...prev.filter((p) => !seen.has(p.doc_id))];
-          });
-        }
+        setCoverLetters(lettersRes.coverLetters);
         if (syncedPipe) {
           setPipelineItems(syncedPipe);
         }
-        if (interestRows.length > 0) {
-          setInterestList(interestRows);
-        }
+        setInterestList(interestRows);
         const priv = await AuthAPI.getPrivacy().catch(() => null);
         if (priv) TelemetrySDK.setConsent(priv.analytics_micro_signals);
       }
@@ -828,13 +880,18 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return { ok: false, error: 'Please enter a valid email address.' };
     }
     try {
+      resetUserWorkspaceState();
       if (password) {
         const res = await AuthAPI.login(cleanEmail, password, totpCode?.trim() || undefined);
         setUserEmail(res.user.email);
+        setUserFullName(res.user.full_name || res.user.email.split('@')[0] || '');
+        setUserRole(res.user.role === 'admin' ? 'admin' : 'user');
         setEmailVerified(res.user.email_verified);
       } else {
         const res = await AuthAPI.oauthCallback('google', `oauth_${cleanEmail}`, cleanEmail, cleanEmail.split('@')[0]);
         setUserEmail(res.user.email);
+        setUserFullName(res.user.full_name || res.user.email.split('@')[0] || '');
+        setUserRole(res.user.role === 'admin' ? 'admin' : 'user');
         setEmailVerified(true);
       }
       setIsAuthenticated(true);
@@ -860,6 +917,35 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   };
 
+  const completeOAuthLogin = async (
+    provider: 'google' | 'linkedin',
+    code: string,
+    state: string
+  ): Promise<SignInResult> => {
+    try {
+      resetUserWorkspaceState();
+      const redirectUri = `${window.location.origin}/auth/oauth/${provider}/callback`;
+      const res = await AuthAPI.oauthCodeCallback(provider, code, state, redirectUri);
+      setUserEmail(res.user.email);
+      setUserFullName(res.user.full_name || res.user.email.split('@')[0] || '');
+      setUserRole(res.user.role === 'admin' ? 'admin' : 'user');
+      setEmailVerified(res.user.email_verified);
+      setIsAuthenticated(true);
+      localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: true }));
+      await hydrateWorkspace();
+      if (pendingIntent) {
+        fulfillPendingIntent();
+      } else {
+        navigateTo(defaultHomeRoute);
+      }
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${provider === 'google' ? 'Google' : 'LinkedIn'} sign-in failed.`;
+      pushToast(msg, { variant: 'error' });
+      return { ok: false, error: msg };
+    }
+  };
+
   const registerAccount = async (fullName: string, email: string, password?: string) => {
     const cleanEmail = email.trim();
     if (!cleanEmail) {
@@ -867,11 +953,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
     try {
-      const res = await AuthAPI.register(cleanEmail, password || 'TailoredUser123!', fullName || cleanEmail.split('@')[0]);
+      resetUserWorkspaceState();
+      const resolvedName = fullName.trim() || cleanEmail.split('@')[0];
+      const res = await AuthAPI.register(cleanEmail, password || 'TailoredUser123!', resolvedName);
       setUserEmail(res.user.email);
+      setUserFullName(res.user.full_name || resolvedName);
+      setUserRole(res.user.role === 'admin' ? 'admin' : 'user');
       setIsAuthenticated(true);
       setEmailVerified(res.user.email_verified);
       localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: true }));
+      if (res.user.email_verified) {
+        await hydrateWorkspace();
+        if (pendingIntent) {
+          fulfillPendingIntent();
+        } else {
+          navigateTo('/onboarding');
+        }
+        return;
+      }
       if (import.meta.env.DEV && res.dev_otp) {
         pushToast(`Dev verification OTP: ${res.dev_otp}`, { variant: 'info' });
       }
@@ -891,18 +990,10 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     void AuthAPI.logout();
     setIsAuthenticated(false);
     setUserEmail('');
-    setCurrentProfile(null);
-    setActivePersonaId('');
-    setCreditBalance(0);
-    setCreditLedger([]);
-    setUnlockedJobKeys(new Set());
-    setInterestList([]);
-    setTailoredDocs([]);
-    setActiveStudioDoc(null);
-    setActiveStudioJob(null);
-    setCoverLetters([]);
-    setNotifications([]);
-    setSessions([]);
+    setUserFullName('');
+    setUserRole('user');
+    setBlockedServices([]);
+    resetUserWorkspaceState();
     localStorage.setItem('tailored_auth_v2', JSON.stringify({ isAuthenticated: false }));
     setIsIdentityDrawerOpen(false);
     navigateTo('/login');
@@ -1704,12 +1795,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         goBack,
         isAuthenticated,
         userEmail,
+        userFullName,
+        userRole,
+        planTier,
+        blockedServices,
         emailVerified,
         hasPassword,
         twoFactorEnabled,
         connectedSso,
         sessions,
         signIn,
+        completeOAuthLogin,
         registerAccount,
         signOut,
         verifyOtpCode,

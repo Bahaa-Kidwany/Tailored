@@ -9,6 +9,7 @@ import { cleanCompanyName, cleanTargetJobTitle } from '../services/cvFitApi';
 export const DashboardPage: React.FC = () => {
   const {
     currentProfile,
+    userFullName,
     activePersonaId,
     activeRegionalPhone,
     creditBalance,
@@ -37,7 +38,7 @@ export const DashboardPage: React.FC = () => {
     profile.career_personas.find((p) => p.persona_id === activePersonaId) ||
     profile.career_personas[0];
 
-  const firstName = profile.personal_info.full_name.split(' ')[0] || 'there';
+  const firstName = (profile.personal_info.full_name || userFullName || '').trim().split(/\s+/)[0] || 'there';
 
   const visibleJobs = useMemo(
     () => radarJobs.filter((j) => !hiddenJobIds.has(j.id)),

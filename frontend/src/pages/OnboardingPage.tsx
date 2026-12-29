@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { AtelierFrenchCurveBackdrop, BrandLockup, LayplanPattern } from '../brand/BrandElements';
 import { TailoredIcon } from '../brand/TailoredIcons';
@@ -35,6 +35,8 @@ function cloneEmpty(): UserProfilePayload {
 export const OnboardingPage: React.FC = () => {
   const {
     currentProfile,
+    userFullName,
+    userEmail,
     saveProfile,
     navigateTo,
     pendingIntent,
@@ -47,7 +49,14 @@ export const OnboardingPage: React.FC = () => {
   const [draft, setDraft] = useState<UserProfilePayload>(() => {
     const base: UserProfilePayload = currentProfile?.profile
       ? JSON.parse(JSON.stringify(currentProfile.profile))
-      : cloneEmpty();
+      : {
+          ...cloneEmpty(),
+          personal_info: {
+            ...cloneEmpty().personal_info,
+            full_name: userFullName || '',
+            primary_email: userEmail || '',
+          },
+        };
     if (pendingIntent?.type === 'cv_upload' && pendingIntent.parsedProfile) {
       const partial = pendingIntent.parsedProfile;
       return {
@@ -77,6 +86,26 @@ export const OnboardingPage: React.FC = () => {
   const [isDragging, setIsDragging] = useState(false);
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (currentProfile?.profile) return;
+    if (!userFullName && !userEmail) return;
+    setDraft((prev) => {
+      const nextName = prev.personal_info.full_name || userFullName || '';
+      const nextEmail = prev.personal_info.primary_email || userEmail || '';
+      if (nextName === prev.personal_info.full_name && nextEmail === prev.personal_info.primary_email) {
+        return prev;
+      }
+      return {
+        ...prev,
+        personal_info: {
+          ...prev.personal_info,
+          full_name: nextName,
+          primary_email: nextEmail,
+        },
+      };
+    });
+  }, [currentProfile?.profile, userFullName, userEmail]);
 
   const primaryPersonaIdx = Math.max(
     0,

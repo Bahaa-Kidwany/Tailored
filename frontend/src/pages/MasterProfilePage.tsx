@@ -111,14 +111,26 @@ const TagListEditor: React.FC<TagListEditorProps> = ({ label, items, placeholder
 };
 
 export const MasterProfilePage: React.FC = () => {
-  const { currentProfile, saveProfile, activePersonaId, setActivePersonaId, navigateTo, pushToast } =
-    useWorkspace();
+  const {
+    currentProfile,
+    userFullName,
+    userEmail,
+    saveProfile,
+    activePersonaId,
+    setActivePersonaId,
+    navigateTo,
+    pushToast,
+  } = useWorkspace();
 
-  const [draft, setDraft] = useState<UserProfilePayload>(() =>
-    currentProfile?.profile
-      ? JSON.parse(JSON.stringify(currentProfile.profile))
-      : createEmptyProfile({ includeBlankPersona: true })
-  );
+  const [draft, setDraft] = useState<UserProfilePayload>(() => {
+    if (currentProfile?.profile) {
+      return JSON.parse(JSON.stringify(currentProfile.profile));
+    }
+    const empty = createEmptyProfile({ includeBlankPersona: true });
+    empty.personal_info.full_name = userFullName || '';
+    empty.personal_info.primary_email = userEmail || '';
+    return empty;
+  });
   const [section, setSection] = useState<VaultSection>('personas');
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -127,6 +139,25 @@ export const MasterProfilePage: React.FC = () => {
   const [newMemCategory, setNewMemCategory] = useState('user_fact');
   const [editingMemId, setEditingMemId] = useState<string | null>(null);
   const [editingMemText, setEditingMemText] = useState('');
+
+  useEffect(() => {
+    if (currentProfile?.profile) {
+      if (!isDirty) {
+        setDraft(JSON.parse(JSON.stringify(currentProfile.profile)));
+      }
+      return;
+    }
+    if (!isDirty && (userFullName || userEmail)) {
+      setDraft((prev) => ({
+        ...prev,
+        personal_info: {
+          ...prev.personal_info,
+          full_name: prev.personal_info.full_name || userFullName || '',
+          primary_email: prev.personal_info.primary_email || userEmail || '',
+        },
+      }));
+    }
+  }, [currentProfile?.profile, userFullName, userEmail, isDirty]);
 
   useEffect(() => {
     if (!getAccessToken()) {

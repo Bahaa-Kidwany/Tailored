@@ -33,10 +33,12 @@ export const AtelierSidebar: React.FC = () => {
     navigateTo,
     isAuthenticated,
     hasProfile,
+    userRole,
     currentProfile,
     activePersonaId,
     activeRegionalPhone,
     userEmail,
+    userFullName,
     creditBalance,
     notifications,
     interestList,
@@ -107,6 +109,7 @@ export const AtelierSidebar: React.FC = () => {
   const profile = currentProfile?.profile;
   const fullName =
     profile?.personal_info.full_name ||
+    userFullName ||
     (isAuthenticated ? userEmail.split('@')[0] || 'New User' : 'Guest');
   const activePersona =
     profile?.career_personas.find((p) => p.persona_id === activePersonaId) ||
@@ -232,6 +235,24 @@ export const AtelierSidebar: React.FC = () => {
         )}
 
         <nav className="t-sidebar-nav" aria-label="Account management">
+          {userRole === 'admin' && (
+            <button
+              type="button"
+              onClick={() => navigateTo('/admin')}
+              className={`t-sidebar-item ${currentPath === '/admin' ? 't-sidebar-item--active' : ''}`}
+              title={collapsed ? 'Admin Console' : undefined}
+              aria-current={currentPath === '/admin' ? 'page' : undefined}
+            >
+              <span className="t-sidebar-item-left">
+                <TailoredIcon
+                  name="shield"
+                  size={16}
+                  color={currentPath === '/admin' ? 'var(--paper)' : 'var(--thread)'}
+                />
+                {!collapsed && <span>{dir === 'rtl' ? 'لوحة الإدارة' : 'Admin Console'}</span>}
+              </span>
+            </button>
+          )}
           {ACCOUNT_ROUTES.map((item) => {
             const active = isRouteActive(item);
             const label = dir === 'rtl' ? item.arLabel : item.label;

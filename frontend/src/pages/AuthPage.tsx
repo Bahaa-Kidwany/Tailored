@@ -204,7 +204,8 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                 onClick={async () => {
                   setErrorMsg(null);
                   try {
-                    const res = await AuthAPI.oauthStart('google');
+                    const redirectUri = `${window.location.origin}/auth/oauth/google/callback`;
+                    const res = await AuthAPI.oauthStart('google', undefined, redirectUri);
                     if (res.authorization_url && /^https?:\/\//i.test(res.authorization_url)) {
                       window.location.href = res.authorization_url;
                     } else {
@@ -224,7 +225,8 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                 onClick={async () => {
                   setErrorMsg(null);
                   try {
-                    const res = await AuthAPI.oauthStart('linkedin');
+                    const redirectUri = `${window.location.origin}/auth/oauth/linkedin/callback`;
+                    const res = await AuthAPI.oauthStart('linkedin', undefined, redirectUri);
                     if (res.authorization_url && /^https?:\/\//i.test(res.authorization_url)) {
                       window.location.href = res.authorization_url;
                     } else {
@@ -276,7 +278,7 @@ export const AuthPage: React.FC<{ initialMode: 'signin' | 'signup' }> = ({ initi
                   className="t-auth-input"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={mode === 'signin' ? 'admin or mostafa@example.com' : 'mostafa@example.com'}
+                  placeholder={mode === 'signin' ? 'admin or you@example.com' : 'you@example.com'}
                   autoComplete="username"
                   autoFocus={mode === 'signin'}
                 />

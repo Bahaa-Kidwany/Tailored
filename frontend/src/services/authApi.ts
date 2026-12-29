@@ -35,11 +35,15 @@ export interface PrivacyConsentsPayload {
 
 export interface AccountSecurityStatus {
   email: string;
+  full_name?: string;
   email_verified: boolean;
   has_password: boolean;
   two_factor_enabled: boolean;
   connected_providers: string[];
   can_unlink_oauth: boolean;
+  role?: 'user' | 'admin';
+  status?: string;
+  blocked_services?: string[];
 }
 
 export const AuthAPI = {
@@ -76,9 +80,32 @@ export const AuthAPI = {
     return res;
   },
 
-  async oauthStart(provider: 'google' | 'linkedin', pendingIntent?: string): Promise<{ authorization_url: string; state: string }> {
-    const qs = pendingIntent ? `?pending_intent=${encodeURIComponent(pendingIntent)}` : '';
-    return apiFetch(`/auth/oauth/${provider}/start${qs}`, { skipAuth: true });
+  async oauthCodeCallback(
+    provider: 'google' | 'linkedin',
+    code: string,
+    state: string,
+    redirect_uri: string
+  ): Promise<AuthTokenResponse> {
+    const res = await apiFetch<AuthTokenResponse>(`/auth/oauth/${provider}/callback`, {
+      method: 'POST',
+      body: { code, state, redirect_uri, device_label: navigator.userAgent.slice(0, 60) },
+      featureKey: 'auth.login.oauth',
+      skipAuth: true,
+    });
+    setAuthTokens(res.access_token, res.refresh_token);
+    return res;
+  },
+
+  async oauthStart(
+    provider: 'google' | 'linkedin',
+    pendingIntent?: string,
+    redirectUri?: string
+  ): Promise<{ authorization_url: string; state: string }> {
+    const params = new URLSearchParams();
+    if (pendingIntent) params.set('pending_intent', pendingIntent);
+    if (redirectUri) params.set('redirect_uri', redirectUri);
+    const qs = params.toString();
+    return apiFetch(`/auth/oauth/${provider}/start${qs ? `?${qs}` : ''}`, { skipAuth: true });
   },
 
   async logout(): Promise<void> {

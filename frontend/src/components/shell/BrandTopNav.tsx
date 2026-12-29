@@ -17,6 +17,9 @@ export const BrandTopNav: React.FC = () => {
     currentPath,
     navigateTo,
     currentProfile,
+    userFullName,
+    userEmail,
+    isAuthenticated,
     creditBalance,
     notifications,
     interestList,
@@ -28,7 +31,9 @@ export const BrandTopNav: React.FC = () => {
   } = useWorkspace();
 
   const fullName =
-    currentProfile?.profile.personal_info.full_name || 'Guest';
+    currentProfile?.profile.personal_info.full_name ||
+    userFullName ||
+    (isAuthenticated ? userEmail.split('@')[0] || 'New User' : 'Guest');
   const initials = fullName
     .split(/\s+/)
     .filter(Boolean)

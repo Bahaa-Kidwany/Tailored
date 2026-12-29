@@ -2,6 +2,7 @@ import { apiFetch, apiFetchRaw } from './apiClient';
 
 export interface WalletBalance {
   user_id: string;
+  plan_tier?: string;
   available_credits: number;
   held_credits: number;
   low_balance_threshold: number;

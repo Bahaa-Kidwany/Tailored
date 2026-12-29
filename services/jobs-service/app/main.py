@@ -180,6 +180,30 @@ def _upsert_raw_job(session: Session, item: Dict[str, Any], *, is_public: bool =
     return job
 
 
+LEGACY_SEED_SOURCE_IDS = (
+    "linkedin_mena_101",
+    "linkedin_mena_102",
+    "wuzzuf_mena_103",
+    "linkedin_post_recruiter_104",
+    "custom_post_105",
+    "linkedin_mena_106",
+)
+
+
+def _purge_legacy_seed_jobs() -> None:
+    with Session(engine) as session:
+        legacy_jobs = session.exec(
+            select(JobDB).where(JobDB.source_id.in_(LEGACY_SEED_SOURCE_IDS))
+        ).all()
+        if not legacy_jobs:
+            return
+        legacy_ids = [j.id for j in legacy_jobs]
+        session.exec(delete(JobFitScoreDB).where(JobFitScoreDB.job_id.in_(legacy_ids)))
+        session.exec(delete(UserJobInteractionDB).where(UserJobInteractionDB.job_id.in_(legacy_ids)))
+        session.exec(delete(JobDB).where(JobDB.id.in_(legacy_ids)))
+        session.commit()
+
+
 def _seed_initial_jobs() -> None:
     if settings.is_production:
         return
@@ -395,6 +419,7 @@ def _delete_user_jobs_data(user_id: str) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     SQLModel.metadata.create_all(engine, tables=JOBS_TABLES)
+    _purge_legacy_seed_jobs()
     _seed_initial_jobs()
 
     producer = RedpandaProducer(settings.redpanda_brokers)

@@ -23,6 +23,7 @@ class CreditWalletDB(SQLModel, table=True):
     )
 
     user_id: str = Field(primary_key=True, max_length=64)
+    plan_tier: str = Field(default="free", max_length=32)  # free | starter | hunter | sprint | enterprise
     available_credits: int = Field(default=0)
     held_credits: int = Field(default=0)
     low_balance_threshold: int = Field(default=2)

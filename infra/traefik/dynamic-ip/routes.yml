@@ -57,6 +57,13 @@ http:
       middlewares: [auth-forward, rate-limit-default, security-headers]
       service: auth-svc
 
+    auth-admin-protected:
+      entryPoints: [web]
+      priority: 110
+      rule: "PathPrefix(`/api/v1/admin/flags`) || PathPrefix(`/api/v1/admin/users`) || PathPrefix(`/api/v1/admin/services`)"
+      middlewares: [auth-forward, rate-limit-default, security-headers]
+      service: auth-svc
+
     auth-public:
       entryPoints: [web]
       priority: 100
@@ -111,6 +118,13 @@ http:
       priority: 100
       rule: "PathPrefix(`/api/v1/credits/packs`)"
       middlewares: [rate-limit-default, security-headers]
+      service: billing-svc
+
+    billing-admin-protected:
+      entryPoints: [web]
+      priority: 110
+      rule: "PathPrefix(`/api/v1/admin/billing`)"
+      middlewares: [auth-forward, rate-limit-default, security-headers]
       service: billing-svc
 
     billing-protected:

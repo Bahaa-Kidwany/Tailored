@@ -98,7 +98,8 @@ def test_erase_account_requires_valid_password():
     assert r3.status_code == 202
 
 
-def test_otp_expiry_and_max_attempts_across_verify_reset_and_change_email():
+def test_otp_expiry_and_max_attempts_across_verify_reset_and_change_email(monkeypatch):
+    monkeypatch.setattr(auth_main.settings, "require_email_verification", True)
     client = TestClient(auth_main.app)
     tokens = _register_and_get_tokens(client, "otpuser@example.com", "SecretPass123!")
     headers = {"Authorization": f"Bearer {tokens['access_token']}"}

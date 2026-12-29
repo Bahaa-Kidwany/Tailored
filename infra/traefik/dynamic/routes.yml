@@ -78,7 +78,7 @@ http:
       tls:
         certResolver: letsencrypt
       priority: 110
-      rule: "PathPrefix(`/api/v1/admin/flags`)"
+      rule: "PathPrefix(`/api/v1/admin/flags`) || PathPrefix(`/api/v1/admin/users`) || PathPrefix(`/api/v1/admin/services`)"
       middlewares: [auth-forward, rate-limit-default, cors-frontend, security-headers]
       service: auth-svc
 
@@ -152,6 +152,15 @@ http:
       priority: 100
       rule: "PathPrefix(`/api/v1/credits/packs`)"
       middlewares: [rate-limit-default, cors-frontend, security-headers]
+      service: billing-svc
+
+    billing-admin-protected:
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      priority: 110
+      rule: "PathPrefix(`/api/v1/admin/billing`)"
+      middlewares: [auth-forward, rate-limit-default, cors-frontend, security-headers]
       service: billing-svc
 
     billing-protected:

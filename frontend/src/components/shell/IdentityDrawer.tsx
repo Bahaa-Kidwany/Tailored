@@ -16,13 +16,18 @@ export const IdentityDrawer: React.FC = () => {
     dir,
     setDir,
     userEmail,
+    userFullName,
+    isAuthenticated,
   } = useWorkspace();
 
   if (!isIdentityDrawerOpen) return null;
 
   const profile = currentProfile?.profile;
   const personas = profile?.career_personas || [];
-  const fullName = profile?.personal_info.full_name || 'Guest';
+  const fullName =
+    profile?.personal_info.full_name ||
+    userFullName ||
+    (isAuthenticated ? userEmail.split('@')[0] || 'New User' : 'Guest');
 
   return (
     <div className="t-drawer-backdrop" onClick={() => setIsIdentityDrawerOpen(false)}>

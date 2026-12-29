@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -52,6 +53,7 @@ from app.models import (
     PrivacyConsentDB,
     TotpMfaDB,
     UserDB,
+    UserServiceBlockDB,
     UserSessionDB,
     WorkspacePreferenceDB,
     utc_now,
@@ -84,6 +86,7 @@ class AuthSettings(ServiceSettings):
     smtp_user: str = ""
     smtp_pass: str = ""
     smtp_from: str = "noreply@tailored.app"
+    require_email_verification: bool = False
     google_client_id: str = ""
     google_client_secret: str = ""
     linkedin_client_id: str = ""
@@ -203,6 +206,7 @@ AUTH_TABLES = [
     PrivacyConsentDB.__table__,
     FeatureFlagDB.__table__,
     FeatureFlagOverrideDB.__table__,
+    UserServiceBlockDB.__table__,
     OutboxEvent.__table__,
     ProcessedEvent.__table__,
 ]
@@ -268,6 +272,137 @@ async def _sync_flags_to_redis(redis_client: aioredis.Redis) -> Dict[str, Any]:
             }
     await redis_client.set("ff:catalog", json.dumps(catalog))
     return catalog
+
+
+MANAGED_SERVICES: Dict[str, Dict[str, Any]] = {
+    "job_radar": {
+        "key": "job_radar",
+        "label": "Job Radar",
+        "description": "Search jobs, view saved shortlist, and ingest job URLs.",
+        "prefixes": ["/api/v1/jobs", "/api/v1/interest"],
+    },
+    "cv_studio": {
+        "key": "cv_studio",
+        "label": "CV Studio",
+        "description": "Tailor CVs, compile LaTeX, and export ATS PDFs.",
+        "prefixes": ["/api/v1/cv-fit"],
+    },
+    "cover_letters": {
+        "key": "cover_letters",
+        "label": "Cover Letters",
+        "description": "Generate cover letters and send outreach emails.",
+        "prefixes": ["/api/v1/cover-letters", "/api/v1/email"],
+    },
+    "pipeline": {
+        "key": "pipeline",
+        "label": "Application Pipeline",
+        "description": "Track applications, stages, and follow-up reminders.",
+        "prefixes": ["/api/v1/pipeline"],
+    },
+    "ai_coach": {
+        "key": "ai_coach",
+        "label": "Tailored AI Coach",
+        "description": "Interactive AI career coach and workspace copilot.",
+        "prefixes": ["/api/v1/agent"],
+    },
+    "master_profile": {
+        "key": "master_profile",
+        "label": "Master Profile",
+        "description": "Edit master profile, personas, and LaTeX CV import.",
+        "prefixes": ["/api/v1/profiles"],
+    },
+    "billing": {
+        "key": "billing",
+        "label": "Plans & Billing",
+        "description": "View credit wallet and purchase credit packs.",
+        "prefixes": ["/api/v1/credits"],
+    },
+}
+
+
+def _get_user_blocked_services(session: Session, user_id: str) -> List[str]:
+    row = session.get(UserServiceBlockDB, user_id)
+    if not row:
+        return []
+    try:
+        items = json.loads(row.blocked_services_json or "[]")
+        return [str(x) for x in items if str(x) in MANAGED_SERVICES]
+    except Exception:
+        return []
+
+
+async def _get_user_blocked_services_cached(request: Request, user_id: str) -> List[str]:
+    cache_key = f"user:blocked_services:{user_id}"
+    try:
+        cached = await request.app.state.redis.get(cache_key)
+        if cached is not None:
+            items = json.loads(cached)
+            return [str(x) for x in items if str(x) in MANAGED_SERVICES]
+    except Exception:
+        pass
+    with Session(auth_engine) as session:
+        services = _get_user_blocked_services(session, user_id)
+    try:
+        await request.app.state.redis.setex(cache_key, 60, json.dumps(services))
+    except Exception:
+        pass
+    return services
+
+
+async def _set_user_blocked_services(
+    request: Request,
+    session: Session,
+    user_id: str,
+    services: List[str],
+    admin_id: str,
+) -> List[str]:
+    cleaned = sorted({str(s).strip() for s in services if str(s).strip() in MANAGED_SERVICES})
+    row = session.get(UserServiceBlockDB, user_id)
+    if row:
+        row.blocked_services_json = json.dumps(cleaned)
+        row.updated_by = admin_id
+        row.updated_at = utc_now()
+    else:
+        row = UserServiceBlockDB(
+            user_id=user_id,
+            blocked_services_json=json.dumps(cleaned),
+            updated_by=admin_id,
+        )
+    session.add(row)
+    session.flush()
+    try:
+        await request.app.state.redis.setex(f"user:blocked_services:{user_id}", 60, json.dumps(cleaned))
+    except Exception:
+        pass
+    return cleaned
+
+
+def _match_blocked_service_for_uri(uri: str, blocked: List[str]) -> Optional[str]:
+    if not uri or not blocked:
+        return None
+    path = urlparse(uri).path or uri
+    for key in blocked:
+        meta = MANAGED_SERVICES.get(key)
+        if not meta:
+            continue
+        for prefix in meta["prefixes"]:
+            if path == prefix or path.startswith(prefix + "/") or path.startswith(prefix + "?"):
+                return key
+    return None
+
+
+def _user_to_admin_dict(session: Session, user: UserDB) -> Dict[str, Any]:
+    return {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": user.role,
+        "status": user.status,
+        "email_verified": user.email_verified,
+        "blocked_services": _get_user_blocked_services(session, user.id),
+        "created_at": user.created_at.isoformat(),
+        "updated_at": user.updated_at.isoformat(),
+    }
 
 
 def _init_databases() -> None:
@@ -586,12 +721,29 @@ async def forward_auth_verify(request: Request, response: Response) -> Dict[str,
     if sid and await request.app.state.redis.get(f"session:revoked:{sid}"):
         raise UnauthorizedError("Session has been revoked.")
 
+    uid = str(claims["sub"])
+    role = str(claims.get("role") or "user")
+    forwarded_uri = request.headers.get("X-Forwarded-Uri", "")
+    if role.lower() != "admin":
+        with Session(auth_engine) as session:
+            u = session.get(UserDB, uid)
+            if u and u.status in ("locked", "erasing"):
+                raise ForbiddenError("Account is suspended.")
+        if forwarded_uri:
+            blocked = await _get_user_blocked_services_cached(request, uid)
+            hit = _match_blocked_service_for_uri(forwarded_uri, blocked)
+            if hit:
+                label = MANAGED_SERVICES[hit]["label"]
+                raise ForbiddenError(
+                    f"Access to {label} has been restricted for your account by an administrator."
+                )
+
     signed = sign_identity_headers(
         secret=settings.internal_hmac_secret,
-        user_id=str(claims["sub"]),
+        user_id=uid,
         session_id=sid,
         analytics_anon_id=str(claims.get("anon_id") or ""),
-        role=str(claims.get("role") or "user"),
+        role=role,
     )
     for k, v in signed.items():
         response.headers[k] = v
@@ -620,7 +772,7 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
             email=email,
             full_name=payload.full_name.strip() or email.split("@")[0],
             password_hash=pw_hash,
-            email_verified=False,
+            email_verified=not settings.require_email_verification,
             role=assigned_role,
         )
         session.add(user)
@@ -631,7 +783,9 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
         session.add(prefs)
         session.add(consent)
 
-        otp_code = _create_otp(session, user.id, email, "verify_email")
+        otp_code: Optional[str] = None
+        if settings.require_email_verification:
+            otp_code = _create_otp(session, user.id, email, "verify_email")
         anon_id = _get_or_create_pseudonym(user.id)
         ip_prefix = request.client.host if request.client else "127.0.0.1"
         tokens = _issue_session_tokens(
@@ -652,6 +806,18 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
             feature_key="auth.register",
             payload={"user_id": user.id, "email": email, "full_name": user.full_name},
         )
+        if not settings.require_email_verification:
+            _enqueue_outbox(
+                session,
+                aggregate_type="user",
+                aggregate_id=user.id,
+                topic="identity.lifecycle.v1",
+                event_type="user.verified",
+                user_id=user.id,
+                anon_id=anon_id,
+                feature_key="auth.register",
+                payload={"user_id": user.id, "email": user.email, "starter_credits": 2},
+            )
         uid = user.id
         consent_dict = {
             "analytics_micro_signals": consent.analytics_micro_signals,
@@ -661,13 +827,14 @@ async def register(payload: RegisterRequest, request: Request) -> Dict[str, Any]
         session.commit()
 
     await _cache_user_privacy_and_anon(request.app.state.redis, uid, anon_id, consent_dict)
-    await _send_email_async(
-        email,
-        "Verify your Tailored account",
-        f"Your 6-digit verification code is: {otp_code}\n\nExpires in 15 minutes.",
-    )
-    if settings.environment == "development":
-        tokens["dev_otp"] = otp_code
+    if otp_code:
+        await _send_email_async(
+            email,
+            "Verify your Tailored account",
+            f"Your 6-digit verification code is: {otp_code}\n\nExpires in 15 minutes.",
+        )
+        if settings.environment == "development":
+            tokens["dev_otp"] = otp_code
     return tokens
 
 
@@ -1139,11 +1306,15 @@ async def get_security_status(ctx: RequestContext = Depends(require_user)) -> Di
         can_unlink = has_pw or len(providers) > 1
         return {
             "email": user.email,
+            "full_name": user.full_name,
             "email_verified": user.email_verified,
             "has_password": has_pw,
             "two_factor_enabled": bool(mfa and mfa.enabled),
             "connected_providers": providers,
             "can_unlink_oauth": can_unlink,
+            "role": user.role,
+            "status": user.status,
+            "blocked_services": _get_user_blocked_services(session, user.id),
         }
 
 
@@ -1566,9 +1737,260 @@ async def erase_account(
             WorkspacePreferenceDB,
             PrivacyConsentDB,
             FeatureFlagOverrideDB,
+            UserServiceBlockDB,
         ):
             session.exec(delete(model).where(model.user_id == ctx.user_id))
         session.exec(delete(UserDB).where(UserDB.id == ctx.user_id))
         session.commit()
 
     return {"status": "erased", "crypto_shredded": True, "user_id": ctx.user_id}
+
+
+# --- Admin User & Service Access Management ---
+
+
+class AdminCreateUserRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    full_name: str = Field(default="", max_length=200)
+    password: str = Field(min_length=6, max_length=128)
+    role: str = Field(default="user")
+    email_verified: bool = True
+    blocked_services: List[str] = Field(default_factory=list)
+
+
+class AdminUpdateUserRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, max_length=200)
+    role: Optional[str] = None
+    status: Optional[str] = None
+    email_verified: Optional[bool] = None
+
+
+class AdminBlockedServicesRequest(BaseModel):
+    blocked_services: List[str] = Field(default_factory=list)
+
+
+@app.get("/api/v1/admin/services")
+async def admin_list_managed_services(
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    return {"services": list(MANAGED_SERVICES.values())}
+
+
+@app.get("/api/v1/admin/users")
+@audit_feature(feature_key="admin.users.list", resource_type="user", action="list")
+async def admin_list_users(
+    request: Request,
+    q: Optional[str] = Query(default=None),
+    role: Optional[str] = Query(default=None),
+    user_status: Optional[str] = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    _: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    q_low = (q or "").strip().lower()
+    role_low = (role or "").strip().lower()
+    status_low = (user_status or "").strip().lower()
+
+    with Session(auth_engine) as session:
+        all_users = session.exec(select(UserDB).order_by(UserDB.created_at.desc())).all()
+        filtered: List[UserDB] = []
+        for u in all_users:
+            if role_low and role_low != "all" and u.role.lower() != role_low:
+                continue
+            if status_low and status_low != "all" and u.status.lower() != status_low:
+                continue
+            if q_low:
+                hay = f"{u.email} {u.full_name} {u.id}".lower()
+                if q_low not in hay:
+                    continue
+            filtered.append(u)
+        total = len(filtered)
+        page = filtered[offset : offset + limit]
+        return {
+            "total": total,
+            "users": [_user_to_admin_dict(session, u) for u in page],
+        }
+
+
+@app.post("/api/v1/admin/users", status_code=status.HTTP_201_CREATED)
+@audit_feature(feature_key="admin.users.create", resource_type="user", action="create")
+async def admin_create_user(
+    payload: AdminCreateUserRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    email = payload.email.lower().strip()
+    role_val = payload.role.lower().strip()
+    if role_val not in ("user", "admin"):
+        raise HTTPException(status_code=400, detail="Role must be 'user' or 'admin'.")
+
+    pw_hash = await asyncio.to_thread(hash_password, payload.password)
+    with Session(auth_engine) as session:
+        existing = session.exec(select(UserDB).where(UserDB.email == email)).first()
+        if existing:
+            raise ConflictError("An account with this email already exists.")
+        user = UserDB(
+            email=email,
+            full_name=payload.full_name.strip() or email.split("@")[0],
+            password_hash=pw_hash,
+            email_verified=payload.email_verified,
+            status="active",
+            role=role_val,
+        )
+        session.add(user)
+        session.flush()
+        if payload.blocked_services:
+            await _set_user_blocked_services(
+                request, session, user.id, payload.blocked_services, ctx.user_id
+            )
+        session.commit()
+        session.refresh(user)
+        return _user_to_admin_dict(session, user)
+
+
+@app.patch("/api/v1/admin/users/{user_id}")
+@audit_feature(feature_key="admin.users.update", resource_type="user", action="update")
+async def admin_update_user(
+    user_id: str,
+    payload: AdminUpdateUserRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        user = session.get(UserDB, user_id)
+        if not user:
+            raise NotFoundError("User not found.")
+
+        if payload.role is not None:
+            next_role = payload.role.lower().strip()
+            if next_role not in ("user", "admin"):
+                raise HTTPException(status_code=400, detail="Role must be 'user' or 'admin'.")
+            if user.id == ctx.user_id and next_role != "admin":
+                raise HTTPException(status_code=400, detail="You cannot demote your own admin account.")
+            if user.role == "admin" and next_role != "admin":
+                admin_count = len(session.exec(select(UserDB).where(UserDB.role == "admin")).all())
+                if admin_count <= 1:
+                    raise HTTPException(status_code=400, detail="Cannot demote the last remaining administrator.")
+            user.role = next_role
+
+        if payload.status is not None:
+            next_status = payload.status.lower().strip()
+            if next_status not in ("active", "locked"):
+                raise HTTPException(status_code=400, detail="Status must be 'active' or 'locked'.")
+            if user.id == ctx.user_id and next_status == "locked":
+                raise HTTPException(status_code=400, detail="You cannot lock your own account.")
+            user.status = next_status
+            if next_status == "locked":
+                sessions = session.exec(select(UserSessionDB).where(UserSessionDB.user_id == user.id)).all()
+                for s in sessions:
+                    try:
+                        await request.app.state.redis.setex(
+                            f"session:revoked:{s.id}", settings.access_token_ttl_minutes * 60, "1"
+                        )
+                    except Exception:
+                        pass
+
+        if payload.full_name is not None:
+            user.full_name = payload.full_name.strip()
+        if payload.email_verified is not None:
+            user.email_verified = payload.email_verified
+
+        user.updated_at = utc_now()
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return _user_to_admin_dict(session, user)
+
+
+@app.put("/api/v1/admin/users/{user_id}/blocked-services")
+@audit_feature(feature_key="admin.users.block_services", resource_type="user", action="update_blocks")
+async def admin_set_blocked_services(
+    user_id: str,
+    payload: AdminBlockedServicesRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        user = session.get(UserDB, user_id)
+        if not user:
+            raise NotFoundError("User not found.")
+        cleaned = await _set_user_blocked_services(
+            request, session, user.id, payload.blocked_services, ctx.user_id
+        )
+        session.commit()
+        return {"user_id": user.id, "blocked_services": cleaned}
+
+
+@app.delete("/api/v1/admin/users/{user_id}")
+@audit_feature(feature_key="admin.users.delete", resource_type="user", action="delete")
+async def admin_delete_user(
+    user_id: str,
+    request: Request,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    if user_id == ctx.user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own admin account.")
+
+    with Session(auth_engine) as session:
+        user = session.get(UserDB, user_id)
+        if not user:
+            raise NotFoundError("User not found.")
+        if user.role == "admin":
+            admin_count = len(session.exec(select(UserDB).where(UserDB.role == "admin")).all())
+            if admin_count <= 1:
+                raise HTTPException(status_code=400, detail="Cannot delete the last remaining administrator.")
+
+        sessions = session.exec(select(UserSessionDB).where(UserSessionDB.user_id == user.id)).all()
+        for s in sessions:
+            try:
+                await request.app.state.redis.setex(
+                    f"session:revoked:{s.id}", settings.access_token_ttl_minutes * 60, "1"
+                )
+            except Exception:
+                pass
+
+        for model in (
+            UserServiceBlockDB,
+            OAuthIdentityDB,
+            UserSessionDB,
+            OtpVerificationDB,
+            TotpMfaDB,
+            WorkspacePreferenceDB,
+            PrivacyConsentDB,
+            FeatureFlagOverrideDB,
+        ):
+            session.exec(delete(model).where(model.user_id == user.id))
+        session.exec(delete(UserDB).where(UserDB.id == user.id))
+        session.commit()
+
+    with Session(vault_engine) as v_sess:
+        v_sess.exec(delete(IdentityPseudonymDB).where(IdentityPseudonymDB.user_id == user_id))
+        v_sess.commit()
+
+    try:
+        await request.app.state.redis.delete(
+            f"anon_map:{user_id}",
+            f"consent:{user_id}",
+            f"user:blocked_services:{user_id}",
+        )
+    except Exception:
+        pass
+
+    producer: RedpandaProducer = getattr(request.app.state, "redpanda_producer", None)
+    trace_id, span_id = get_current_trace_context()
+    if producer and producer.is_ready:
+        await producer.publish(
+            "identity.lifecycle.v1",
+            EventEnvelope(
+                event_type="user.erasure.requested",
+                producer_service=settings.service_name,
+                trace_id=trace_id,
+                span_id=span_id,
+                feature_key="admin.users.delete",
+                actor=ActorContext(user_id=ctx.user_id, analytics_anon_id=ctx.analytics_anon_id),
+                payload={"user_id": user_id},
+            ),
+            partition_key=user_id,
+        )
+
+    return {"deleted": True, "user_id": user_id}
