@@ -60,14 +60,14 @@ http:
     auth-admin-protected:
       entryPoints: [web]
       priority: 110
-      rule: "PathPrefix(`/api/v1/admin/flags`) || PathPrefix(`/api/v1/admin/users`) || PathPrefix(`/api/v1/admin/services`)"
+      rule: "PathPrefix(`/api/v1/admin/flags`) || PathPrefix(`/api/v1/admin/users`) || PathPrefix(`/api/v1/admin/services`) || PathPrefix(`/api/v1/admin/waitlist`)"
       middlewares: [auth-forward, rate-limit-default, security-headers]
       service: auth-svc
 
     auth-public:
       entryPoints: [web]
       priority: 100
-      rule: "PathPrefix(`/api/v1/auth/register`) || PathPrefix(`/api/v1/auth/login`) || PathPrefix(`/api/v1/auth/refresh`) || PathPrefix(`/api/v1/auth/verify-email`) || PathPrefix(`/api/v1/auth/otp`) || PathPrefix(`/api/v1/auth/forgot-password`) || PathPrefix(`/api/v1/auth/reset-password`) || PathPrefix(`/api/v1/auth/oauth`) || PathPrefix(`/.well-known/jwks.json`) || PathPrefix(`/api/v1/flags`)"
+      rule: "PathPrefix(`/api/v1/auth/register`) || PathPrefix(`/api/v1/auth/login`) || PathPrefix(`/api/v1/auth/refresh`) || PathPrefix(`/api/v1/auth/verify-email`) || PathPrefix(`/api/v1/auth/otp`) || PathPrefix(`/api/v1/auth/forgot-password`) || PathPrefix(`/api/v1/auth/reset-password`) || PathPrefix(`/api/v1/auth/oauth`) || PathPrefix(`/.well-known/jwks.json`) || PathPrefix(`/api/v1/flags`) || PathPrefix(`/api/v1/waitlist`)"
       middlewares: [rate-limit-auth, security-headers]
       service: auth-svc
 

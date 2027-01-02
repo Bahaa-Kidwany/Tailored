@@ -55,6 +55,7 @@ from app.models import (
     UserDB,
     UserServiceBlockDB,
     UserSessionDB,
+    WaitlistSignupDB,
     WorkspacePreferenceDB,
     utc_now,
 )
@@ -207,6 +208,7 @@ AUTH_TABLES = [
     FeatureFlagDB.__table__,
     FeatureFlagOverrideDB.__table__,
     UserServiceBlockDB.__table__,
+    WaitlistSignupDB.__table__,
     OutboxEvent.__table__,
     ProcessedEvent.__table__,
 ]
@@ -1994,3 +1996,91 @@ async def admin_delete_user(
         )
 
     return {"deleted": True, "user_id": user_id}
+
+
+class WaitlistSignupRequest(BaseModel):
+    email: str
+    country: str
+    status: str = ""
+    university: str = ""
+    source: str = "direct"
+    company: str = ""
+
+
+_VALID_WAITLIST_SOURCES = {"ig", "fb", "li", "tt", "x", "wa", "other", "direct"}
+
+
+@app.post("/api/v1/waitlist")
+async def submit_waitlist_signup(payload: WaitlistSignupRequest, request: Request) -> Dict[str, Any]:
+    if (payload.company or "").strip():
+        return {"ok": True, "already_registered": False}
+
+    email = (payload.email or "").strip().lower()
+    if len(email) > 160 or "@" not in email:
+        raise HTTPException(status_code=422, detail="Check your email address.")
+    local_part, _, domain_part = email.partition("@")
+    if not local_part or "." not in domain_part or any(ch.isspace() for ch in email):
+        raise HTTPException(status_code=422, detail="Check your email address.")
+
+    country = (payload.country or "").strip()
+    if not country or len(country) > 64:
+        raise HTTPException(status_code=422, detail="Choose your country.")
+
+    status_val = (payload.status or "").strip()[:64]
+    university = (payload.university or "").strip()[:200]
+    raw_source = (payload.source or "direct").strip().lower()
+    source = raw_source if raw_source in _VALID_WAITLIST_SOURCES else "other"
+
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "")
+    ip_prefix = client_ip[:64]
+
+    with Session(auth_engine) as session:
+        existing = session.exec(select(WaitlistSignupDB).where(WaitlistSignupDB.email == email)).first()
+        if existing:
+            existing.country = country
+            existing.status = status_val
+            existing.university = university
+            existing.updated_at = utc_now()
+            session.add(existing)
+            session.commit()
+            return {"ok": True, "already_registered": True, "email": email}
+
+        row = WaitlistSignupDB(
+            email=email,
+            country=country,
+            status=status_val,
+            university=university,
+            source=source,
+            ip_prefix=ip_prefix,
+        )
+        session.add(row)
+        session.commit()
+        return {"ok": True, "already_registered": False, "email": email}
+
+
+@app.get("/api/v1/admin/waitlist")
+async def admin_list_waitlist(
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        rows = session.exec(
+            select(WaitlistSignupDB).order_by(WaitlistSignupDB.created_at.desc()).limit(500)
+        ).all()
+        return {
+            "total": len(rows),
+            "signups": [
+                {
+                    "id": r.id,
+                    "email": r.email,
+                    "country": r.country,
+                    "status": r.status,
+                    "university": r.university,
+                    "source": r.source,
+                    "ip_prefix": r.ip_prefix,
+                    "created_at": r.created_at.isoformat(),
+                    "updated_at": r.updated_at.isoformat(),
+                }
+                for r in rows
+            ],
+        }

@@ -218,6 +218,12 @@ export interface PipelineExtras {
 
 const KNOWN_EXACT_ROUTES = new Set([
   '/',
+  '/ig',
+  '/fb',
+  '/li',
+  '/tt',
+  '/x',
+  '/wa',
   '/explore',
   '/login',
   '/register',

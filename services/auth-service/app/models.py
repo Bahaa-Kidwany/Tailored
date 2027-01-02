@@ -147,3 +147,17 @@ class IdentityPseudonymDB(SQLModel, table=True):
     user_id: str = Field(primary_key=True, max_length=64)
     analytics_anon_id: str = Field(unique=True, index=True, max_length=64)
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class WaitlistSignupDB(SQLModel, table=True):
+    __tablename__ = "waitlist_signups"
+
+    id: str = Field(default_factory=new_uuid, primary_key=True, max_length=64)
+    email: str = Field(index=True, unique=True, max_length=320)
+    country: str = Field(max_length=64)
+    status: str = Field(default="", max_length=64)
+    university: str = Field(default="", max_length=200)
+    source: str = Field(default="direct", max_length=32)
+    ip_prefix: str = Field(default="", max_length=64)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)

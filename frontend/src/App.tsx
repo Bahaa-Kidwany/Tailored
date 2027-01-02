@@ -11,6 +11,7 @@ import { OutOfCreditsModal } from './components/common/OutOfCreditsModal';
 import { CreateProfilePromptModal } from './components/common/CreateProfilePromptModal';
 
 import { LandingPage } from './pages/LandingPage';
+import { EarlyAccessLandingPage } from './pages/EarlyAccessLandingPage';
 import { AuthPage } from './pages/AuthPage';
 import {
   ForgotPasswordPage,
@@ -41,6 +42,10 @@ import {
   OfflineFallbackPage,
   LegalDocPage,
 } from './pages/SystemAndLegalPages';
+
+const LANDING_MODE: 'waitlist' | 'full' =
+  import.meta.env.VITE_LANDING_MODE === 'full' ? 'full' : 'waitlist';
+const WAITLIST_SOURCE_PATHS = new Set(['/ig', '/fb', '/li', '/tt', '/x', '/wa']);
 
 const WORKSPACE_SHELL_PREFIXES = [
   '/dashboard',
@@ -102,7 +107,12 @@ const AppRouter: React.FC = () => {
         </div>
       );
     }
-    if (clean === '/') return <LandingPage />;
+    if (clean === '/') {
+      return LANDING_MODE === 'full' ? <LandingPage /> : <EarlyAccessLandingPage />;
+    }
+    if (LANDING_MODE === 'waitlist' && WAITLIST_SOURCE_PATHS.has(clean.toLowerCase())) {
+      return <EarlyAccessLandingPage />;
+    }
     if (clean === '/explore') return <RadarPage />;
     if (clean === '/login') return <AuthPage initialMode="signin" />;
     if (clean === '/register') return <AuthPage initialMode="signup" />;
