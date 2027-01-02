@@ -61,7 +61,6 @@ const WORKSPACE_SHELL_PREFIXES = [
   '/plans',
   '/account',
   '/notifications',
-  '/admin',
 ];
 
 const ROUTE_TO_SERVICE_KEY: { prefix: string; serviceKey: string; label: string }[] = [
@@ -136,7 +135,7 @@ const AppRouter: React.FC = () => {
     if (clean === '/plans') return <PlansAndCreditsPage />;
     if (clean === '/account') return <AccountSettingsPage />;
     if (clean === '/notifications') return <NotificationsPage />;
-    if (clean === '/admin') return <AdminDashboardPage />;
+    if (clean === '/admin' || clean.startsWith('/admin/')) return <AdminDashboardPage />;
 
     if (clean === '/500') return <ServerErrorView />;
     if (clean === '/maintenance') return <MaintenancePage />;

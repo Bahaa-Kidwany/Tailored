@@ -60,6 +60,48 @@ export interface AdminUpdatePlanPayload {
   reason?: string;
 }
 
+export type WaitlistReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AdminWaitlistItem {
+  id: string;
+  email: string;
+  country: string;
+  status: string;
+  university: string;
+  source: string;
+  ip_prefix: string;
+  review_status: WaitlistReviewStatus;
+  review_note: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  approved_user_id: string | null;
+  account_exists: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminWaitlistResponse {
+  total: number;
+  pending_count: number;
+  approved_count: number;
+  rejected_count: number;
+  signups: AdminWaitlistItem[];
+}
+
+export interface AdminApproveWaitlistResponse {
+  ok: boolean;
+  signup: AdminWaitlistItem;
+  user: AdminUserItem;
+  temporary_password: string | null;
+  email_sent: boolean;
+}
+
+export interface AdminFeatureFlagItem {
+  enabled: boolean;
+  rollout_percent: number;
+  description?: string;
+}
+
 export const AdminAPI = {
   async listServices(): Promise<{ services: AdminServiceMeta[] }> {
     return apiFetch('/admin/services');
@@ -131,6 +173,63 @@ export const AdminAPI = {
       method: 'PUT',
       body: payload,
       featureKey: 'admin.billing.update_plan',
+    });
+  },
+
+  async listWaitlist(
+    params: { review_status?: string; country?: string; q?: string } = {}
+  ): Promise<AdminWaitlistResponse> {
+    const qs = new URLSearchParams();
+    if (params.review_status && params.review_status !== 'all') qs.set('review_status', params.review_status);
+    if (params.country && params.country !== 'all') qs.set('country', params.country);
+    if (params.q) qs.set('q', params.q);
+    const query = qs.toString();
+    return apiFetch(`/admin/waitlist${query ? `?${query}` : ''}`);
+  },
+
+  async approveWaitlist(
+    signupId: string,
+    payload: { full_name?: string; password?: string; note?: string; send_email?: boolean } = {}
+  ): Promise<AdminApproveWaitlistResponse> {
+    return apiFetch(`/admin/waitlist/${encodeURIComponent(signupId)}/approve`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async rejectWaitlist(
+    signupId: string,
+    note = ''
+  ): Promise<{ ok: boolean; signup: AdminWaitlistItem }> {
+    return apiFetch(`/admin/waitlist/${encodeURIComponent(signupId)}/reject`, {
+      method: 'POST',
+      body: { note },
+    });
+  },
+
+  async reopenWaitlist(signupId: string): Promise<{ ok: boolean; signup: AdminWaitlistItem }> {
+    return apiFetch(`/admin/waitlist/${encodeURIComponent(signupId)}/reopen`, {
+      method: 'POST',
+    });
+  },
+
+  async deleteWaitlist(signupId: string): Promise<{ deleted: boolean; id: string }> {
+    return apiFetch(`/admin/waitlist/${encodeURIComponent(signupId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async listFlags(): Promise<Record<string, AdminFeatureFlagItem>> {
+    return apiFetch('/flags');
+  },
+
+  async updateFlag(
+    key: string,
+    payload: { enabled: boolean; rollout_percent: number; description?: string }
+  ): Promise<{ key: string; flag: AdminFeatureFlagItem }> {
+    return apiFetch(`/admin/flags/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: payload,
     });
   },
 };

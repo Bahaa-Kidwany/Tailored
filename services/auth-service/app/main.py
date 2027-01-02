@@ -19,7 +19,7 @@ import pyotp
 import redis.asyncio as aioredis
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine, delete, text
 from sqlmodel import Session, SQLModel, select
 
 from tailored_kit import (
@@ -410,6 +410,15 @@ def _user_to_admin_dict(session: Session, user: UserDB) -> Dict[str, Any]:
 def _init_databases() -> None:
     SQLModel.metadata.create_all(auth_engine, tables=AUTH_TABLES)
     SQLModel.metadata.create_all(vault_engine, tables=[IdentityPseudonymDB.__table__])
+    with auth_engine.begin() as conn:
+        for ddl in (
+            "ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS review_status VARCHAR(24) NOT NULL DEFAULT 'pending'",
+            "ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS review_note VARCHAR(500) NOT NULL DEFAULT ''",
+            "ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS reviewed_by VARCHAR(64)",
+            "ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ",
+            "ALTER TABLE waitlist_signups ADD COLUMN IF NOT EXISTS approved_user_id VARCHAR(64)",
+        ):
+            conn.execute(text(ddl))
     with Session(auth_engine) as session:
         for key, enabled, pct, desc in DEFAULT_FLAGS:
             if not session.get(FeatureFlagDB, key):
@@ -2059,28 +2068,207 @@ async def submit_waitlist_signup(payload: WaitlistSignupRequest, request: Reques
         return {"ok": True, "already_registered": False, "email": email}
 
 
+class AdminApproveWaitlistRequest(BaseModel):
+    full_name: str = ""
+    password: str = ""
+    note: str = ""
+    send_email: bool = True
+
+
+class AdminRejectWaitlistRequest(BaseModel):
+    note: str = ""
+
+
+def _waitlist_to_dict(row: WaitlistSignupDB, existing_user: Optional[UserDB] = None) -> Dict[str, Any]:
+    return {
+        "id": row.id,
+        "email": row.email,
+        "country": row.country,
+        "status": row.status,
+        "university": row.university,
+        "source": row.source,
+        "ip_prefix": row.ip_prefix,
+        "review_status": row.review_status or "pending",
+        "review_note": row.review_note or "",
+        "reviewed_by": row.reviewed_by,
+        "reviewed_at": row.reviewed_at.isoformat() if row.reviewed_at else None,
+        "approved_user_id": row.approved_user_id or (existing_user.id if existing_user else None),
+        "account_exists": existing_user is not None,
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+    }
+
+
 @app.get("/api/v1/admin/waitlist")
 async def admin_list_waitlist(
+    review_status: Optional[str] = Query(default=None),
+    country: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
     ctx: RequestContext = Depends(require_admin),
 ) -> Dict[str, Any]:
     with Session(auth_engine) as session:
-        rows = session.exec(
+        all_rows = session.exec(
             select(WaitlistSignupDB).order_by(WaitlistSignupDB.created_at.desc()).limit(500)
         ).all()
+        pending_count = sum(1 for r in all_rows if (r.review_status or "pending") == "pending")
+        approved_count = sum(1 for r in all_rows if r.review_status == "approved")
+        rejected_count = sum(1 for r in all_rows if r.review_status == "rejected")
+
+        filtered = all_rows
+        if review_status and review_status.lower() in ("pending", "approved", "rejected"):
+            rs = review_status.lower()
+            filtered = [r for r in filtered if (r.review_status or "pending") == rs]
+        if country and country.lower() != "all":
+            c_low = country.lower()
+            filtered = [r for r in filtered if (r.country or "").lower() == c_low]
+        if q and q.strip():
+            q_low = q.strip().lower()
+            filtered = [
+                r for r in filtered
+                if q_low in (r.email or "").lower()
+                or q_low in (r.university or "").lower()
+                or q_low in (r.source or "").lower()
+            ]
+
+        emails = [r.email for r in filtered]
+        users_by_email: Dict[str, UserDB] = {}
+        if emails:
+            for u in session.exec(select(UserDB).where(UserDB.email.in_(emails))).all():
+                users_by_email[u.email] = u
+
         return {
-            "total": len(rows),
-            "signups": [
-                {
-                    "id": r.id,
-                    "email": r.email,
-                    "country": r.country,
-                    "status": r.status,
-                    "university": r.university,
-                    "source": r.source,
-                    "ip_prefix": r.ip_prefix,
-                    "created_at": r.created_at.isoformat(),
-                    "updated_at": r.updated_at.isoformat(),
-                }
-                for r in rows
-            ],
+            "total": len(all_rows),
+            "pending_count": pending_count,
+            "approved_count": approved_count,
+            "rejected_count": rejected_count,
+            "signups": [_waitlist_to_dict(r, users_by_email.get(r.email)) for r in filtered],
         }
+
+
+@app.post("/api/v1/admin/waitlist/{signup_id}/approve")
+async def admin_approve_waitlist(
+    signup_id: str,
+    payload: AdminApproveWaitlistRequest,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    temp_password: Optional[str] = None
+    with Session(auth_engine) as session:
+        row = session.get(WaitlistSignupDB, signup_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Registration request not found.")
+
+        user = session.exec(select(UserDB).where(UserDB.email == row.email)).first()
+        if not user:
+            raw_pw = (payload.password or "").strip()
+            if raw_pw and len(raw_pw) < 6:
+                raise HTTPException(status_code=422, detail="Password must be at least 6 characters.")
+            temp_password = raw_pw or f"Tailored-{secrets.token_urlsafe(6)}"
+            pw_hash = await asyncio.to_thread(hash_password, temp_password)
+            user = UserDB(
+                email=row.email,
+                full_name=payload.full_name.strip() or row.email.split("@")[0],
+                password_hash=pw_hash,
+                email_verified=True,
+                status="active",
+                role="user",
+            )
+            session.add(user)
+            session.flush()
+        else:
+            user.status = "active"
+            user.email_verified = True
+            user.updated_at = utc_now()
+            session.add(user)
+
+        now = utc_now()
+        row.review_status = "approved"
+        row.reviewed_by = ctx.user_id
+        row.reviewed_at = now
+        row.review_note = (payload.note or "").strip()[:500]
+        row.approved_user_id = user.id
+        row.updated_at = now
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        session.refresh(user)
+
+        signup_dict = _waitlist_to_dict(row, user)
+        user_dict = _user_to_admin_dict(session, user)
+
+    email_sent = False
+    if payload.send_email and settings.smtp_host:
+        pw_line = f"\nTemporary password: {temp_password}\n" if temp_password else "\nSign in with your existing password.\n"
+        body = (
+            f"Welcome to Tailored!\n\n"
+            f"Your early-access request for {user_dict['email']} has been approved.\n"
+            f"Sign in here: https://tailored-job.com/login\n"
+            f"{pw_line}\n"
+            "أهلاً بيك في تفصيل! تم قبول طلبك للدخول المبكر.\n"
+        )
+        await _send_email_async(user_dict["email"], "You're in — Tailored Early Access Approved", body)
+        email_sent = True
+
+    return {
+        "ok": True,
+        "signup": signup_dict,
+        "user": user_dict,
+        "temporary_password": temp_password,
+        "email_sent": email_sent,
+    }
+
+
+@app.post("/api/v1/admin/waitlist/{signup_id}/reject")
+async def admin_reject_waitlist(
+    signup_id: str,
+    payload: AdminRejectWaitlistRequest,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        row = session.get(WaitlistSignupDB, signup_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Registration request not found.")
+        now = utc_now()
+        row.review_status = "rejected"
+        row.reviewed_by = ctx.user_id
+        row.reviewed_at = now
+        row.review_note = (payload.note or "").strip()[:500]
+        row.updated_at = now
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        existing_user = session.exec(select(UserDB).where(UserDB.email == row.email)).first()
+        return {"ok": True, "signup": _waitlist_to_dict(row, existing_user)}
+
+
+@app.post("/api/v1/admin/waitlist/{signup_id}/reopen")
+async def admin_reopen_waitlist(
+    signup_id: str,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        row = session.get(WaitlistSignupDB, signup_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Registration request not found.")
+        row.review_status = "pending"
+        row.reviewed_by = None
+        row.reviewed_at = None
+        row.updated_at = utc_now()
+        session.add(row)
+        session.commit()
+        session.refresh(row)
+        existing_user = session.exec(select(UserDB).where(UserDB.email == row.email)).first()
+        return {"ok": True, "signup": _waitlist_to_dict(row, existing_user)}
+
+
+@app.delete("/api/v1/admin/waitlist/{signup_id}")
+async def admin_delete_waitlist(
+    signup_id: str,
+    ctx: RequestContext = Depends(require_admin),
+) -> Dict[str, Any]:
+    with Session(auth_engine) as session:
+        row = session.get(WaitlistSignupDB, signup_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="Registration request not found.")
+        session.delete(row)
+        session.commit()
+        return {"deleted": True, "id": signup_id}

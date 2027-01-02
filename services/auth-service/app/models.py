@@ -159,5 +159,10 @@ class WaitlistSignupDB(SQLModel, table=True):
     university: str = Field(default="", max_length=200)
     source: str = Field(default="direct", max_length=32)
     ip_prefix: str = Field(default="", max_length=64)
+    review_status: str = Field(default="pending", index=True, max_length=24)  # pending | approved | rejected
+    review_note: str = Field(default="", max_length=500)
+    reviewed_by: Optional[str] = Field(default=None, max_length=64)
+    reviewed_at: Optional[datetime] = Field(default=None)
+    approved_user_id: Optional[str] = Field(default=None, max_length=64)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

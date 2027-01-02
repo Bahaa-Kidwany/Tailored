@@ -239,15 +239,15 @@ export const AtelierSidebar: React.FC = () => {
             <button
               type="button"
               onClick={() => navigateTo('/admin')}
-              className={`t-sidebar-item ${currentPath === '/admin' ? 't-sidebar-item--active' : ''}`}
+              className={`t-sidebar-item ${currentPath.startsWith('/admin') ? 't-sidebar-item--active' : ''}`}
               title={collapsed ? 'Admin Console' : undefined}
-              aria-current={currentPath === '/admin' ? 'page' : undefined}
+              aria-current={currentPath.startsWith('/admin') ? 'page' : undefined}
             >
               <span className="t-sidebar-item-left">
                 <TailoredIcon
                   name="shield"
                   size={16}
-                  color={currentPath === '/admin' ? 'var(--paper)' : 'var(--thread)'}
+                  color={currentPath.startsWith('/admin') ? 'var(--paper)' : 'var(--thread)'}
                 />
                 {!collapsed && <span>{dir === 'rtl' ? 'لوحة الإدارة' : 'Admin Console'}</span>}
               </span>
